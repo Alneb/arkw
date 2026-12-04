@@ -71,6 +71,10 @@ hosts and local-sandbox notes live in the gitignored `private.md`
 
 ## Gotchas
 
+- **Don't build locally** (the user, session 002): no local docker/podman
+  image builds. Verify Dockerfile/release changes via CI (`gh workflow run
+  release.yml` = dry run). cargo build/gate for normal dev is fine.
+
 - `ccache` breaks C/C++ builds in read-only sandboxes: `.cargo/config.toml`
   sets `CCACHE_DISABLE=1`; build-xapian.sh exports it too.
 - libstdc++ is static only where `libstdc++.a` exists (Fedora:

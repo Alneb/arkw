@@ -2,7 +2,7 @@
 
 - [DESIGN.md](DESIGN.md) — why arkw exists, the ZIM format as the reader reads
   it, the embedded-Xapian mechanism (de-risked), licensing, deploy.
-- [UI.md](UI.md) — the from-scratch UI design language (Phase 3; not yet written).
+- [UI.md](UI.md) — the from-scratch UI design language (Phase 3; draft — homepage direction open).
 - [memory/](memory/MEMORY.md) — durable project facts and session logs.
 - [scripts/gate.sh](scripts/gate.sh) — the verdict: static libxapian + fmt + clippy + tests.
 - [scripts/build-xapian.sh](scripts/build-xapian.sh) — build pinned, static xapian-core into `.deps/xapian` (local, CI, image).

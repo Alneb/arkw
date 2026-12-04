@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = ["crates/zim", "crates/xapian-sys", "crates/arkw"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/alneb/arkw"
+rust-version = "1.80"
+
+[workspace.dependencies]
+zim = { path = "crates/zim" }
+xapian-sys = { path = "crates/xapian-sys" }
+memmap2 = "0.9"
+zstd = "0.13"
+# liblzma reader for xz-compressed clusters. `static`: compile liblzma from
+# source into the binary (the release binary must not need the system liblzma).
+liblzma = { version = "0.3", features = ["static"] }
+thiserror = "2"
+anyhow = "1"
+# ── server (crates/arkw) ──
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "fs"] }
+arc-swap = "1"
+notify = "8"
+maud = { version = "0.27", features = ["axum"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+fastrand = "2"
+percent-encoding = "2"
+unicode-normalization = "0.1"
+
+# Smaller, faster release binary.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

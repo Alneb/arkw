@@ -1,0 +1,7 @@
+# Project-local cargo config.
+[env]
+# The `cc` crate (xapian-sys shim, libz-sys's bundled zlib) would otherwise go
+# through ccache when it is on PATH (Fedora ships it by default). ccache needs a
+# writable cache dir, which sandboxes and read-only CI caches do not give it,
+# and it buys nothing for a handful of C/C++ files.
+CCACHE_DISABLE = "1"

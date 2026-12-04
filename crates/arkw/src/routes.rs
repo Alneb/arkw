@@ -1,0 +1,959 @@
+//! HTTP surface. URL scheme is kiwix-compatible so existing links, bookmarks and
+//! dashboards that link into kiwix keep working (see `docs/memory/parity-scope.md`):
+//!
+//! | route                                   | what                                     |
+//! |-----------------------------------------|------------------------------------------|
+//! | `/`                                     | library page                             |
+//! | `/content/{book}`, `/content/{book}/`   | 302 → the book's main page               |
+//! | `/content/{book}/{*path}`               | an entry, with its stored MIME type      |
+//! | `/random?content={book}`                | 302 → a random article                   |
+//! | `/suggest?content={book}&term=&count=`  | JSON title suggestions (kiwix shape)     |
+//! | `/search?pattern=&books.name=&start=&pageLength=` | full-text search (Xapian), title fallback |
+//! | `/healthz`                              | liveness + book count                    |
+//! | `/_arkw/…`                              | arkw's own assets (CSS, illustrations)   |
+//!
+//! `{book}` is the file stem or its date-less alias (`library::date_alias`).
+//! Blocking work (mmap page faults, cluster decompression) runs on
+//! `spawn_blocking` so a cold read of a 127 GB archive never stalls the runtime.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+use serde::{Deserialize, Serialize};
+use zim::Entry;
+
+use crate::fts;
+use crate::library::{Book, LibraryHandle};
+use crate::views;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub lib: LibraryHandle,
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(home))
+        .route("/healthz", get(healthz))
+        .route("/content/{book}", get(book_root))
+        .route("/content/{book}/", get(book_root))
+        .route("/content/{book}/{*path}", get(content))
+        .route("/random", get(random))
+        .route("/suggest", get(suggest))
+        .route("/search", get(search))
+        .route("/_arkw/style.css", get(style_css))
+        .route("/_arkw/illustration/{book}", get(illustration))
+        .fallback(|| async { AppError::NotFound("No such page.".into()) })
+        .with_state(state)
+}
+
+// ── errors ─────────────────────────────────────────────────────────────────
+
+/// Every handler failure maps to one of these; rendering lives in one place.
+#[derive(Debug)]
+pub enum AppError {
+    NotFound(String),
+    BadRequest(String),
+    Internal(String),
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let (status, msg) = match self {
+            AppError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+            AppError::Internal(m) => {
+                tracing::error!("internal error: {m}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Something went wrong reading the archive.".into(),
+                )
+            }
+        };
+        (status, views::error_page(status, &msg)).into_response()
+    }
+}
+
+type AppResult<T> = Result<T, AppError>;
+
+fn find_book(state: &AppState, id: &str) -> AppResult<Arc<Book>> {
+    state
+        .lib
+        .load()
+        .get(id)
+        .ok_or_else(|| AppError::NotFound(format!("No book named “{id}” in the library.")))
+}
+
+/// Run blocking archive work off the async runtime.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::Internal(format!("task failed: {e}")))?
+}
+
+// ── URL helpers ────────────────────────────────────────────────────────────
+
+/// Characters to escape in a path we put in a `Location` header or link.
+/// `/` is kept (it separates ZIM path segments); `?`/`#`/`%` must go, or a
+/// title like “What?” would be cut short by the browser.
+const PATH_ESCAPE: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}');
+
+/// `/content/{book}/{path}` for a ZIM entry path, properly escaped.
+pub fn content_url(book: &str, path: &str) -> String {
+    format!(
+        "/content/{}/{}",
+        utf8_percent_encode(book, PATH_ESCAPE),
+        utf8_percent_encode(path, PATH_ESCAPE)
+    )
+}
+
+/// Locate a request path inside a book. New-format archives keep content in
+/// namespace `C`; old-format ones (and old kiwix URLs like `A/Foo`) put the
+/// namespace in the first path segment, so fall back to that.
+fn lookup(book: &Book, path: &str) -> Option<Entry> {
+    let a = &book.archive;
+    if let Some(e) = a.entry_by_path(b'C', path) {
+        return Some(e);
+    }
+    if let Some((ns, rest)) = path.split_once('/') {
+        if let [ns] = ns.as_bytes() {
+            // `A/Foo` on a new-format archive: the content lives at C/Foo.
+            if let Some(e) = a.entry_by_path(b'C', rest) {
+                return Some(e);
+            }
+            return a.entry_by_path(*ns, rest);
+        }
+    }
+    a.entry_by_path(b'A', path)
+}
+
+/// Where a book's main page lives, as a URL.
+fn main_page_url(book: &Book) -> AppResult<String> {
+    let a = &book.archive;
+    let mp = a
+        .main_page()
+        .or_else(|| a.entry_by_path(b'W', "mainPage"))
+        .ok_or_else(|| AppError::NotFound(format!("“{}” has no main page.", book.name)))?;
+    let mp = a
+        .resolve(mp)
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(content_url(&book.name, &mp.path))
+}
+
+// ── handlers ───────────────────────────────────────────────────────────────
+
+async fn home(State(state): State<AppState>) -> impl IntoResponse {
+    let lib = state.lib.load_full();
+    views::home(&lib)
+}
+
+async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
+    format!("ok books={}\n", state.lib.load().len())
+}
+
+async fn book_root(State(state): State<AppState>, Path(id): Path<String>) -> AppResult<Redirect> {
+    let book = find_book(&state, &id)?;
+    Ok(Redirect::to(&blocking(move || main_page_url(&book)).await?))
+}
+
+async fn content(
+    State(state): State<AppState>,
+    Path((id, path)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let book = find_book(&state, &id)?;
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let if_none_match = headers.get(header::IF_NONE_MATCH).cloned();
+    blocking(move || {
+        let entry = lookup(&book, &path)
+            .ok_or_else(|| AppError::NotFound(format!("“{path}” is not in “{}”.", book.title())))?;
+        if entry.is_redirect() {
+            // Redirect rather than serve the target's bytes, so relative links
+            // inside the page resolve against the target's real path.
+            let target = book
+                .archive
+                .resolve(entry)
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+            return Ok(Redirect::to(&content_url(&book.name, &target.path)).into_response());
+        }
+        let etag = etag(&book, &entry);
+        if if_none_match
+            .as_ref()
+            .is_some_and(|v| v.as_bytes() == etag.as_bytes())
+        {
+            return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
+        }
+        let mime = content_type(
+            book.archive
+                .entry_mime(&entry)
+                .unwrap_or("application/octet-stream"),
+        );
+        let body = book
+            .archive
+            .read_blob(&entry)
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        Ok(ranged_response(body, range.as_deref(), mime, etag))
+    })
+    .await
+}
+
+/// Strong ETag: archive UUID + entry index. A ZIM's content never changes for
+/// a given UUID, so this is exact; a monthly update gets a new UUID.
+fn etag(book: &Book, entry: &Entry) -> String {
+    let uuid: String = book
+        .archive
+        .uuid()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("\"{uuid}-{}\"", entry.index)
+}
+
+/// Text types get an explicit charset (ZIM content is UTF-8 by spec) unless the
+/// stored MIME already carries parameters.
+fn content_type(mime: &str) -> String {
+    if mime.starts_with("text/") && !mime.contains(';') {
+        format!("{mime}; charset=utf-8")
+    } else {
+        mime.to_string()
+    }
+}
+
+/// A parsed single-range `Range` header. Multi-range requests are answered
+/// with the full body (allowed by RFC 9110), which no browser media player
+/// minds.
+#[derive(Debug, PartialEq, Eq)]
+enum RangeSpec {
+    Full,
+    /// Inclusive byte range.
+    Partial(usize, usize),
+    Unsatisfiable,
+}
+
+fn parse_range(header: Option<&str>, len: usize) -> RangeSpec {
+    let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else {
+        return RangeSpec::Full;
+    };
+    if spec.contains(',') {
+        return RangeSpec::Full;
+    }
+    let Some((a, b)) = spec.split_once('-') else {
+        return RangeSpec::Full;
+    };
+    let (a, b) = (a.trim(), b.trim());
+    let range = match (a.parse::<usize>(), b.parse::<usize>()) {
+        (Ok(start), Ok(end)) => (start, end.min(len.saturating_sub(1))),
+        (Ok(start), Err(_)) if b.is_empty() => (start, len.saturating_sub(1)),
+        // `bytes=-N`: the last N bytes.
+        (Err(_), Ok(n)) if a.is_empty() => {
+            if n == 0 {
+                return RangeSpec::Unsatisfiable;
+            }
+            (len.saturating_sub(n), len.saturating_sub(1))
+        }
+        _ => return RangeSpec::Full,
+    };
+    if len == 0 || range.0 > range.1 || range.0 >= len {
+        RangeSpec::Unsatisfiable
+    } else {
+        RangeSpec::Partial(range.0, range.1)
+    }
+}
+
+fn ranged_response(body: Vec<u8>, range: Option<&str>, mime: String, etag: String) -> Response {
+    let len = body.len();
+    let mut resp = match parse_range(range, len) {
+        RangeSpec::Full => Response::new(Body::from(body)),
+        RangeSpec::Partial(s, e) => {
+            let mut r = Response::new(Body::from(body[s..=e].to_vec()));
+            *r.status_mut() = StatusCode::PARTIAL_CONTENT;
+            r.headers_mut().insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes {s}-{e}/{len}")).expect("ascii"),
+            );
+            r
+        }
+        RangeSpec::Unsatisfiable => {
+            let mut r = Response::new(Body::empty());
+            *r.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+            r.headers_mut().insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes */{len}")).expect("ascii"),
+            );
+            return r;
+        }
+    };
+    let h = resp.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&mime) {
+        h.insert(header::CONTENT_TYPE, v);
+    }
+    h.insert(header::ETAG, HeaderValue::from_str(&etag).expect("ascii"));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    // Revalidate hourly: the URL may point at a newer archive after an update,
+    // but the ETag makes revalidation a cheap 304.
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
+    );
+    resp
+}
+
+#[derive(Deserialize)]
+struct RandomQuery {
+    content: Option<String>,
+}
+
+async fn random(
+    State(state): State<AppState>,
+    Query(q): Query<RandomQuery>,
+) -> AppResult<Redirect> {
+    let id = q
+        .content
+        .ok_or_else(|| AppError::BadRequest("Missing ?content=<book>.".into()))?;
+    let book = find_book(&state, &id)?;
+    let url = blocking(move || {
+        let e = random_article(&book)
+            .ok_or_else(|| AppError::NotFound("This book has no articles.".into()))?;
+        Ok(content_url(&book.name, &e.path))
+    })
+    .await?;
+    Ok(Redirect::to(&url))
+}
+
+/// A random HTML article. Uses the front-article listing when the archive has
+/// one; otherwise samples random entries until one is a `C` HTML page.
+fn random_article(book: &Book) -> Option<Entry> {
+    let a = &book.archive;
+    if let Some(front) = book.front_articles().filter(|f| !f.is_empty()) {
+        let i = front[fastrand::usize(..front.len())];
+        return a.entry_by_url_index(i).ok().and_then(|e| a.resolve(e).ok());
+    }
+    let n = a.entry_count();
+    (0..256).find_map(|_| {
+        let e = a
+            .resolve(a.entry_by_url_index(fastrand::u32(..n.max(1))).ok()?)
+            .ok()?;
+        (e.namespace == a.content_namespace() && a.entry_mime(&e) == Some("text/html")).then_some(e)
+    })
+}
+
+#[derive(Deserialize)]
+struct SuggestQuery {
+    content: Option<String>,
+    term: Option<String>,
+    count: Option<usize>,
+}
+
+/// One suggestion, in kiwix-serve's JSON shape so existing clients parse it.
+#[derive(Serialize, Debug)]
+pub struct Suggestion {
+    pub value: String,
+    pub label: String,
+    /// `"path"` for a title hit, `"pattern"` for the trailing "search for…".
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+async fn suggest(
+    State(state): State<AppState>,
+    Query(q): Query<SuggestQuery>,
+) -> AppResult<Json<Vec<Suggestion>>> {
+    let id = q
+        .content
+        .ok_or_else(|| AppError::BadRequest("Missing ?content=<book>.".into()))?;
+    let term = q.term.unwrap_or_default();
+    let count = q.count.unwrap_or(10).clamp(1, 50);
+    let book = find_book(&state, &id)?;
+    blocking(move || {
+        let mut out: Vec<Suggestion> = title_matches(&book, &term, count)
+            .into_iter()
+            .map(|e| Suggestion {
+                value: e.title.clone(),
+                label: e.title,
+                kind: "path",
+                path: Some(e.path),
+            })
+            .collect();
+        if !term.trim().is_empty() {
+            out.push(Suggestion {
+                value: format!("{term} "),
+                label: format!("containing “{term}”…"),
+                kind: "pattern",
+                path: None,
+            });
+        }
+        Ok(Json(out))
+    })
+    .await
+}
+
+/// Title-prefix matches with light case folding: the title index is
+/// byte-sorted (case-sensitive), so try a few casings of the term, merging
+/// without duplicates. Redirects are resolved so the path
+/// points at real content; their *title* is kept, since that is what matched.
+pub fn title_matches(book: &Book, term: &str, limit: usize) -> Vec<Entry> {
+    let term = term.trim();
+    if term.is_empty() {
+        return Vec::new();
+    }
+    let a = &book.archive;
+    // As typed, Capitalized, lowercase, UPPERCASE (acronyms like "FAQ").
+    let mut variants: Vec<String> = Vec::new();
+    for v in [
+        term.to_string(),
+        capitalize(term),
+        term.to_lowercase(),
+        term.to_uppercase(),
+    ] {
+        if !variants.contains(&v) {
+            variants.push(v);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for v in variants {
+        for e in a.titles_with_prefix(a.content_namespace(), &v, limit) {
+            if out.len() >= limit {
+                return out;
+            }
+            let title = e.title.clone();
+            let Ok(mut target) = a.resolve(e) else {
+                continue;
+            };
+            if a.entry_mime(&target) != Some("text/html") || !seen.insert(target.index) {
+                continue;
+            }
+            target.title = title;
+            out.push(target);
+        }
+    }
+    out
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    pub pattern: Option<String>,
+    #[serde(rename = "books.name")]
+    pub books_name: Option<String>,
+    /// Older kiwix spelling of `books.name`.
+    pub content: Option<String>,
+    /// 0-based offset of the first result shown (kiwix `start`).
+    pub start: Option<u32>,
+    /// Results per page (kiwix `pageLength`).
+    #[serde(rename = "pageLength")]
+    pub page_length: Option<u32>,
+}
+
+/// Default / maximum results per page (kiwix-serve caps `pageLength` at 140).
+const PAGE_LEN_DEFAULT: u32 = 25;
+const PAGE_LEN_MAX: u32 = 140;
+
+/// A full-text hit together with the book it came from.
+pub struct BookHit {
+    pub book: Arc<Book>,
+    pub hit: fts::Hit,
+}
+
+pub struct TitleGroup {
+    pub book: Arc<Book>,
+    pub hits: Vec<Entry>,
+    /// Whether the book also had full-text results (changes the label).
+    pub has_fts: bool,
+}
+
+/// Title matches shown above full-text hits / instead of them.
+const TITLE_HITS_WITH_FTS: usize = 5;
+const TITLE_HITS_WITHOUT_FTS: usize = 25;
+
+/// Everything the search page renders.
+pub struct SearchResults {
+    pub pattern: String,
+    pub scope: Option<String>,
+    pub start: u32,
+    pub page_len: u32,
+    /// Sum of Xapian's per-book match estimates.
+    pub estimated: u64,
+    /// Full-text hits for this page, best first.
+    pub hits: Vec<BookHit>,
+    /// Title matches per book (first page only). For a book with a full-text
+    /// index this is a short "jump to article" list — the index may not
+    /// contain title words (seen: fmhy's "Welcome" page); for a book without
+    /// one, it is the whole result.
+    pub title_groups: Vec<TitleGroup>,
+    /// Per-book query failures (e.g. a Xapian query-syntax error), shown inline.
+    pub errors: Vec<String>,
+}
+
+/// Search one or all books. Books with an embedded Xapian index get real
+/// full-text search with highlighted snippets; the others get title matches.
+async fn search(
+    State(state): State<AppState>,
+    Query(q): Query<SearchQuery>,
+) -> AppResult<impl IntoResponse> {
+    let pattern = q.pattern.unwrap_or_default().trim().to_owned();
+    let scope = q.books_name.or(q.content).filter(|s| !s.is_empty());
+    let books: Vec<Arc<Book>> = match &scope {
+        Some(id) => vec![find_book(&state, id)?],
+        None => state.lib.load().books().cloned().collect(),
+    };
+    let start = q.start.unwrap_or(0);
+    let page_len = q
+        .page_length
+        .unwrap_or(PAGE_LEN_DEFAULT)
+        .clamp(1, PAGE_LEN_MAX);
+    let mut res = SearchResults {
+        pattern,
+        scope,
+        start,
+        page_len,
+        estimated: 0,
+        hits: Vec::new(),
+        title_groups: Vec::new(),
+        errors: Vec::new(),
+    };
+    if res.pattern.is_empty() {
+        return Ok(views::search(&res));
+    }
+    let res = blocking(move || {
+        run_search(&mut res, books);
+        Ok(res)
+    })
+    .await?;
+    Ok(views::search(&res))
+}
+
+/// The blocking part of `/search`.
+///
+/// Several indexed books are merged by Xapian relevance percent. To show
+/// ranks `[start, start+len)` of the merged list, each book is first asked for
+/// its top `start+len` hits *without* snippets (cheap: no article reads), the
+/// lists are merged, and then only the hits that landed on this page get
+/// snippets. Because the merge preserves each book's own order, the page's
+/// hits from one book are a contiguous rank range there — one more query per
+/// book fetches exactly them. A single book skips the first phase.
+fn run_search(res: &mut SearchResults, books: Vec<Arc<Book>>) {
+    let (indexed, unindexed): (Vec<_>, Vec<_>) = books.into_iter().partition(|b| b.fts().is_some());
+    let pattern = res.pattern.clone();
+
+    // Which contiguous rank range to fetch, with snippets, from each book.
+    let mut ranges: Vec<(Arc<Book>, u32, u32)> = Vec::new();
+    if let [book] = indexed.as_slice() {
+        ranges.push((book.clone(), res.start, res.page_len));
+    } else if !indexed.is_empty() {
+        // Phase 1: (book index, rank within book, percent).
+        let mut merged: Vec<(usize, u32, i32)> = Vec::new();
+        for (bi, book) in indexed.iter().enumerate() {
+            let fts = book.fts().expect("partitioned on fts()");
+            match fts.search(&book.archive, &pattern, 0, res.start + res.page_len, false) {
+                Ok(page) => {
+                    res.estimated += u64::from(page.estimated);
+                    merged.extend(
+                        page.hits
+                            .iter()
+                            .enumerate()
+                            .map(|(r, h)| (bi, r as u32, h.percent)),
+                    );
+                }
+                Err(e) => res.errors.push(format!("{}: {e}", book.title())),
+            }
+        }
+        // Stable: ties keep library order, and each book keeps its rank order.
+        merged.sort_by_key(|m| std::cmp::Reverse(m.2));
+        let window = merged
+            .iter()
+            .skip(res.start as usize)
+            .take(res.page_len as usize);
+        let mut per_book: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
+        for &(bi, rank, _) in window {
+            let r = per_book.entry(bi).or_insert((rank, rank));
+            r.0 = r.0.min(rank);
+            r.1 = r.1.max(rank);
+        }
+        ranges.extend(
+            per_book
+                .into_iter()
+                .map(|(bi, (lo, hi))| (indexed[bi].clone(), lo, hi - lo + 1)),
+        );
+    }
+
+    // Phase 2: the page's hits, with snippets.
+    let single = ranges.len() == 1 && indexed.len() == 1;
+    let mut page: Vec<BookHit> = Vec::new();
+    for (book, first, max) in ranges {
+        let fts = book.fts().expect("partitioned on fts()");
+        match fts.search(&book.archive, &pattern, first, max, true) {
+            Ok(p) => {
+                if single {
+                    res.estimated = u64::from(p.estimated);
+                }
+                page.extend(p.hits.into_iter().map(|hit| BookHit {
+                    book: book.clone(),
+                    hit,
+                }));
+            }
+            Err(e) => res.errors.push(format!("{}: {e}", book.title())),
+        }
+    }
+    page.sort_by_key(|h| std::cmp::Reverse(h.hit.percent));
+    res.hits = page;
+
+    // Title matches, first page only: a few per indexed book, the full list
+    // for books without an index.
+    if res.start == 0 {
+        let groups = indexed
+            .into_iter()
+            .map(|b| (b, true))
+            .chain(unindexed.into_iter().map(|b| (b, false)));
+        res.title_groups = groups
+            .map(|(book, has_fts)| {
+                let limit = if has_fts {
+                    TITLE_HITS_WITH_FTS
+                } else {
+                    TITLE_HITS_WITHOUT_FTS
+                };
+                let hits = title_matches(&book, &pattern, limit);
+                TitleGroup {
+                    book,
+                    hits,
+                    has_fts,
+                }
+            })
+            .filter(|g| !g.hits.is_empty())
+            .collect();
+    }
+}
+
+async fn style_css() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        views::STYLE_CSS,
+    )
+}
+
+async fn illustration(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let book = find_book(&state, &id)?;
+    let png = book
+        .meta
+        .illustration
+        .clone()
+        .ok_or_else(|| AppError::NotFound("No illustration.".into()))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        png,
+    )
+        .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range(None, 10), RangeSpec::Full);
+        assert_eq!(parse_range(Some("bytes=0-3"), 10), RangeSpec::Partial(0, 3));
+        assert_eq!(parse_range(Some("bytes=5-"), 10), RangeSpec::Partial(5, 9));
+        assert_eq!(parse_range(Some("bytes=-4"), 10), RangeSpec::Partial(6, 9));
+        assert_eq!(
+            parse_range(Some("bytes=8-100"), 10),
+            RangeSpec::Partial(8, 9)
+        );
+        assert_eq!(parse_range(Some("bytes=10-"), 10), RangeSpec::Unsatisfiable);
+        assert_eq!(parse_range(Some("bytes=-0"), 10), RangeSpec::Unsatisfiable);
+        assert_eq!(parse_range(Some("bytes=0-1,4-5"), 10), RangeSpec::Full);
+        assert_eq!(parse_range(Some("items=0-1"), 10), RangeSpec::Full);
+    }
+
+    #[test]
+    fn escapes_content_urls() {
+        assert_eq!(
+            content_url("b", "What?/x y#1"),
+            "/content/b/What%3F/x%20y%231"
+        );
+        // Non-ASCII is always escaped: Location headers must be ASCII.
+        assert_eq!(content_url("b", "Été"), "/content/b/%C3%89t%C3%A9");
+    }
+
+    #[test]
+    fn text_gets_charset() {
+        assert_eq!(content_type("text/html"), "text/html; charset=utf-8");
+        assert_eq!(content_type("image/png"), "image/png");
+        assert_eq!(
+            content_type("text/html; charset=latin1"),
+            "text/html; charset=latin1"
+        );
+    }
+}
+
+/// End-to-end tests through the real router, against `fixtures/fmhy.zim`
+/// served under a dated name (so the date alias is exercised too). Skips when
+/// the fixture is absent, like the `zim` crate's fixture tests.
+#[cfg(test)]
+mod http_tests {
+    use super::*;
+    use crate::library::{self, Library};
+    use arc_swap::ArcSwap;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    const BOOK: &str = "fmhy.net_2026-01-24";
+
+    fn app() -> Option<Router> {
+        app_with("fmhy.zim", BOOK)
+    }
+
+    /// A router serving `fixtures/<fixture>` as book `<book>` (plus a `.part`
+    /// decoy that must be ignored), or `None` if the fixture is absent.
+    /// `docs/scripts/fetch-test-zims.sh` downloads the public ones.
+    fn app_with(fixture: &str, book: &str) -> Option<Router> {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(fixture);
+        if !fixture.exists() {
+            eprintln!("skipping: {} absent", fixture.display());
+            return None;
+        }
+        // Under target/ (same filesystem as fixtures/) so the archive can be
+        // hard-linked, not copied: no space used, nothing piling up in /tmp.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-libraries")
+            .join(format!("{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dst = dir.join(format!("{book}.zim"));
+        if std::fs::hard_link(&fixture, &dst).is_err() {
+            std::fs::copy(&fixture, &dst).unwrap();
+        }
+        std::fs::write(dir.join(".partial.zim.part"), b"junk").unwrap();
+        let lib = library::scan(&dir, &Library::default());
+        assert_eq!(lib.len(), 1, "only the finished .zim is served");
+        Some(router(AppState {
+            lib: Arc::new(ArcSwap::from_pointee(lib)),
+        }))
+    }
+
+    async fn get(
+        app: &Router,
+        uri: &str,
+        hdr: Option<(&str, &str)>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut req = Request::get(uri);
+        if let Some((k, v)) = hdr {
+            req = req.header(k, v);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = resp.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes().to_vec();
+        (parts.status, parts.headers, bytes)
+    }
+
+    #[tokio::test]
+    async fn serves_book_like_kiwix() {
+        let Some(app) = app() else { return };
+
+        // Alias and bare-book URLs redirect to the main page.
+        let (st, h, _) = get(&app, "/content/fmhy.net", None).await;
+        assert!(st.is_redirection());
+        assert_eq!(
+            h[header::LOCATION],
+            format!("/content/{BOOK}/index.html").as_str()
+        );
+
+        // Content with MIME, ETag, and a working conditional GET.
+        let (st, h, body) = get(&app, &format!("/content/{BOOK}/index.html"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert!(body.len() > 1000);
+        let etag = h[header::ETAG].to_str().unwrap().to_string();
+        let (st, _, _) = get(
+            &app,
+            &format!("/content/{BOOK}/index.html"),
+            Some(("if-none-match", &etag)),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_MODIFIED);
+
+        // Range request for the first 10 bytes.
+        let (st, _, part) = get(
+            &app,
+            &format!("/content/{BOOK}/index.html"),
+            Some(("range", "bytes=0-9")),
+        )
+        .await;
+        assert_eq!(st, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part, body[..10]);
+
+        // Old-namespace URL form still resolves.
+        let (st, _, _) = get(&app, &format!("/content/{BOOK}/A/index.html"), None).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Unknown book / path → 404 page.
+        assert_eq!(
+            get(&app, "/content/nope/x", None).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&app, &format!("/content/{BOOK}/nope"), None).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn random_suggest_search_home() {
+        let Some(app) = app() else { return };
+
+        let (st, h, _) = get(&app, "/random?content=fmhy.net", None).await;
+        assert!(st.is_redirection());
+        assert!(h[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .starts_with(&format!("/content/{BOOK}/")));
+
+        // Lowercase term finds an upper-case acronym title ("FAQ • …").
+        let (st, _, body) = get(&app, "/suggest?content=fmhy.net&term=faq&count=5", None).await;
+        assert_eq!(st, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let arr = v.as_array().unwrap();
+        assert!(arr.iter().any(|s| s["kind"] == "path"), "a title hit: {v}");
+        assert_eq!(arr.last().unwrap()["kind"], "pattern");
+
+        let (st, _, body) = get(&app, "/search?pattern=Welcome", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains("freemediaheckyeah"));
+
+        // Full-text (Xapian): hits link into the book, snippets are
+        // highlighted, and a short page offers a next page.
+        let (st, _, body) = get(
+            &app,
+            "/search?pattern=torrent&books.name=fmhy.net&pageLength=2",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains(&format!("href=\"/content/{BOOK}/")), "{html}");
+        assert!(html.contains("<mark>"), "snippet highlight: {html}");
+        assert!(html.contains("rel=\"next\""), "pager: {html}");
+        assert!(!html.contains('\u{1}'), "raw markers leaked");
+        // Page 2 starts at result 3, and a syntax error is reported, not a 500.
+        let (_, _, body) = get(&app, "/search?pattern=torrent&start=2&pageLength=2", None).await;
+        assert!(String::from_utf8_lossy(&body).contains("start=\"3\""));
+        let (st, _, _) = get(&app, "/search?pattern=%22unbalanced", None).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, _, body) = get(&app, "/", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains(&format!("/content/{BOOK}")));
+        assert_eq!(get(&app, "/healthz", None).await.2, b"ok books=1\n");
+    }
+
+    /// Public openzim fixture (fetch-test-zims.sh): a modern Wikipedia ZIM
+    /// whose index holds bare stems — the style most real ZIMs use.
+    #[tokio::test]
+    async fn climate_full_text_search() {
+        let Some(app) = app_with("climate.zim", "climate") else {
+            return;
+        };
+        // Inflected query reaches the stemmed index, snippets highlight.
+        let (st, _, body) = get(
+            &app,
+            "/search?pattern=glaciers+melted&books.name=climate",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("href=\"/content/climate/"), "{html}");
+        assert!(html.contains("<mark>"), "highlighted snippet: {html}");
+        let about = html
+            .split("of about ")
+            .nth(1)
+            .and_then(|t| t.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse::<u32>().ok())
+            .expect("a result count");
+        assert!(about >= 10, "expected many hits, got {about}");
+        // Accent-folded query matches the unaccented index.
+        let (_, _, body) = get(
+            &app,
+            "/search?pattern=gl%C3%A1ciers&books.name=climate",
+            None,
+        )
+        .await;
+        assert!(String::from_utf8_lossy(&body).contains("<mark>"));
+        // Main page.
+        let (st, h, _) = get(&app, "/content/climate", None).await;
+        assert!(st.is_redirection());
+        assert_eq!(h[header::LOCATION], "/content/climate/index");
+    }
+
+    /// Old-namespace (`A/`) archive: content URLs without the namespace work.
+    #[tokio::test]
+    async fn old_namespace_archive() {
+        let Some(app) = app_with("wikibooks_be_old.zim", "wb") else {
+            return;
+        };
+        let (st, h, _) = get(&app, "/content/wb", None).await;
+        assert!(st.is_redirection());
+        let loc = h[header::LOCATION].to_str().unwrap().to_owned();
+        let (st, h, body) = get(&app, &loc, None).await;
+        assert_eq!(st, StatusCode::OK, "{loc}");
+        assert!(h[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html"));
+        assert!(body.len() > 1000);
+        // No full-text index: search falls back to titles.
+        let (st, _, body) = get(
+            &app,
+            "/search?pattern=%D0%9F%D0%B5%D1%80%D1%88%D0%B0%D1%8F",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains("no full-text index"));
+    }
+}

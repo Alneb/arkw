@@ -1,0 +1,23 @@
+[package]
+name = "xapian-sys"
+description = "Minimal FFI to a statically linked libxapian: open an index embedded in a ZIM by (fd, offset) and query it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+links = "xapian"
+
+[dependencies]
+# zlib is libxapian.a's only remaining link dependency (libuuid is configured
+# out, see docs/scripts/build-xapian.sh); `static` compiles zlib from source and
+# links it into the binary, so the target needs no libz either.
+libz-sys = { version = "1", default-features = false, features = ["static"] }
+thiserror.workspace = true
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+zim.workspace = true

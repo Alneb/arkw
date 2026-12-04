@@ -1,0 +1,137 @@
+# arkw CI: the same gate as local `docs/scripts/gate.sh`, plus a release build
+# that must come out as ONE self-contained binary (Xapian, zlib, liblzma, zstd
+# and libstdc++ linked in; only glibc dynamic), uploaded as an artifact.
+#
+# libxapian is built from source by docs/scripts/build-xapian.sh — the exact
+# recipe used locally — and cached by the script's hash, so it compiles once
+# per Xapian bump rather than on every push.
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  XAPIAN_PREFIX: ${{ github.workspace }}/.deps/xapian
+
+jobs:
+  gate:
+    name: fmt · clippy · test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Build deps for xapian-core (compiler, zlib headers)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential zlib1g-dev
+
+      - name: Cache static libxapian
+        id: xapian-cache
+        uses: actions/cache@v4
+        with:
+          path: .deps/xapian
+          key: xapian-${{ runner.os }}-${{ hashFiles('docs/scripts/build-xapian.sh') }}
+
+      - name: Build static libxapian (cache miss only)
+        if: steps.xapian-cache.outputs.cache-hit != 'true'
+        run: bash docs/scripts/build-xapian.sh "$XAPIAN_PREFIX"
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Public test ZIMs from openzim's zim-testing-suite (pinned tag + SHA-256),
+      # so the reader, the embedded-Xapian search and the HTTP layer are tested
+      # against real archives. Tests needing other local-only ZIMs self-skip.
+      - name: Cache test ZIMs
+        uses: actions/cache@v4
+        with:
+          path: fixtures
+          key: test-zims-${{ hashFiles('docs/scripts/fetch-test-zims.sh') }}
+
+      - name: Fetch test ZIMs
+        run: bash docs/scripts/fetch-test-zims.sh
+
+      - name: Gate (fmt + clippy -D warnings + tests)
+        run: bash docs/scripts/gate.sh
+
+  release:
+    name: release binary (self-contained)
+    runs-on: ubuntu-24.04
+    needs: gate
+    env:
+      # Hard-fail if libstdc++.a is missing instead of silently linking .so.
+      ARKW_STATIC_STDCXX: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build deps for xapian-core (compiler, zlib headers)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential zlib1g-dev
+
+      - name: Cache static libxapian
+        id: xapian-cache
+        uses: actions/cache@v4
+        with:
+          path: .deps/xapian
+          key: xapian-${{ runner.os }}-${{ hashFiles('docs/scripts/build-xapian.sh') }}
+
+      - name: Build static libxapian (cache miss only)
+        if: steps.xapian-cache.outputs.cache-hit != 'true'
+        run: bash docs/scripts/build-xapian.sh "$XAPIAN_PREFIX"
+
+      - name: Cache test ZIMs
+        uses: actions/cache@v4
+        with:
+          path: fixtures
+          key: test-zims-${{ hashFiles('docs/scripts/fetch-test-zims.sh') }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: cargo build --release
+        run: cargo build --release --locked -p arkw
+
+      - name: Binary must be self-contained (only glibc dynamic)
+        run: STRICT_STDCXX=1 bash docs/scripts/check-binary-deps.sh target/release/arkw
+
+      - name: Fetch test ZIMs
+        run: bash docs/scripts/fetch-test-zims.sh
+
+      # The shipped binary itself (not a test build) serves a real ZIM and
+      # answers a full-text query with highlighted results.
+      - name: Smoke run
+        run: |
+          ./target/release/arkw --version
+          lib="$RUNNER_TEMP/lib"; mkdir -p "$lib"
+          cp fixtures/climate.zim "$lib/climate.zim"
+          ./target/release/arkw --zim-dir "$lib" --listen 127.0.0.1:18080 &
+          pid=$!
+          for _ in $(seq 50); do curl -sf http://127.0.0.1:18080/healthz && break; sleep 0.1; done
+          out=$(curl -sf http://127.0.0.1:18080/healthz)
+          echo "healthz: $out"
+          [ "$out" = "ok books=1" ]
+          curl -sf 'http://127.0.0.1:18080/search?pattern=glaciers&books.name=climate' > search.html
+          kill "$pid"
+          grep -q '<mark>' search.html || { echo "no highlighted hits"; exit 1; }
+          echo "search: $(grep -o '<li>' search.html | wc -l) hits on page 1"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arkw-x86_64-linux-gnu
+          path: target/release/arkw
+          if-no-files-found: error

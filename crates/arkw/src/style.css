@@ -1,0 +1,41 @@
+/* arkw interim stylesheet (Phase 1). Replaced by the from-scratch design in
+   Phase 3 (docs/UI.md). Kept small: system fonts, light/dark via
+   prefers-color-scheme, no external assets. */
+:root {
+  --bg: #fbfaf7; --fg: #1d1c1a; --muted: #6b6760; --card: #fff; --line: #e6e2da; --accent: #3a5a8c;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161614; --fg: #ebe8e2; --muted: #9a958c; --card: #1f1e1b; --line: #2e2c28; --accent: #8fb0e3; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+header.top { display: flex; gap: 1rem; align-items: center; padding: .75rem 1.5rem; border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; letter-spacing: .04em; color: var(--fg); }
+form.search { flex: 1; max-width: 32rem; }
+form.search input { width: 100%; padding: .45rem .75rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--card); color: var(--fg); font: inherit; }
+main { max-width: 72rem; margin: 0 auto; padding: 1.5rem; }
+h1 small { color: var(--muted); font-weight: 400; font-size: 1rem; }
+.empty, .note { color: var(--muted); }
+ul.books { list-style: none; padding: 0; display: grid; gap: .75rem; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); }
+a.book { display: flex; gap: .9rem; padding: .9rem; background: var(--card); border: 1px solid var(--line); border-radius: .75rem; color: var(--fg); height: 100%; }
+a.book:hover { border-color: var(--accent); text-decoration: none; }
+a.book img, .noicon { width: 48px; height: 48px; flex: none; border-radius: .4rem; }
+.noicon { display: grid; place-items: center; background: var(--line); font-weight: 700; color: var(--muted); }
+.meta { display: flex; flex-direction: column; min-width: 0; }
+.desc { color: var(--muted); font-size: .9rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.facts { color: var(--muted); font-size: .8rem; margin-top: auto; }
+section.hits h2 { font-size: 1.1rem; margin-bottom: .25rem; }
+
+/* Full-text results */
+ol.results { padding-left: 1.5rem; }
+ol.results li { margin-bottom: 1rem; }
+ol.results a.title { font-weight: 600; }
+p.snippet { margin: .2rem 0; }
+p.snippet mark { background: var(--mark, #ffe58a); color: inherit; padding: 0 .1em; border-radius: 2px; }
+p.meta { margin: 0; font-size: .85rem; color: var(--muted); }
+p.error { color: #c0392b; }
+nav.pager { display: flex; gap: 1.5rem; margin: 1rem 0 2rem; }
+@media (prefers-color-scheme: dark) { p.snippet mark { background: var(--mark, #6b5a12); } }

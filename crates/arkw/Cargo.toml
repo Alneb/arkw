@@ -1,0 +1,30 @@
+[package]
+name = "arkw"
+description = "arkw — a fast, pretty, self-reloading server for offline ZIM libraries."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+zim.workspace = true
+xapian-sys.workspace = true
+axum.workspace = true
+tokio.workspace = true
+arc-swap.workspace = true
+notify.workspace = true
+maud.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+fastrand.workspace = true
+percent-encoding.workspace = true
+unicode-normalization.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

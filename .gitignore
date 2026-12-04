@@ -1,0 +1,27 @@
+# Build output.
+/target
+# Static libxapian built by docs/scripts/build-xapian.sh (cached in CI).
+/.deps/
+# Test ZIMs are large and not ours to redistribute; fetched on demand by
+# docs/scripts/fetch-test-zims.sh (see docs/DESIGN.md "Test ZIMs").
+/fixtures/*.zim
+/fixtures/*.part
+
+# Local-only agent notes. Session logs/transcripts and deployment-specific
+# facts (hosts, paths) stay on the developer's machine.
+/docs/memory/sessions/
+/docs/memory/private.md
+# Personal Claude Code hook scripts that the developer's tooling mirrors into
+# every repo's docs/scripts/. They are not part of arkw.
+/docs/scripts/log_notification.py
+/docs/scripts/remind_session_log.py
+/docs/scripts/render_session.sh
+/docs/scripts/save_transcript.py
+/docs/scripts/test_guard.py
+/docs/scripts/usage_guard.py
+/docs/scripts/usagelib.py
+/docs/scripts/__pycache__/
+
+# NOTE: git has no trailing comments — a `#` after a pattern becomes part of the
+# pattern. Keep comments on their own lines. Cargo.lock IS tracked: arkw ships a
+# binary, and the container build must be reproducible.

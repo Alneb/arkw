@@ -1,0 +1,17 @@
+[package]
+name = "zim"
+description = "Pure-Rust reader for the openZIM (.zim) archive format: mmap, lazy cluster decompression, random access."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memmap2.workspace = true
+zstd.workspace = true
+liblzma.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true

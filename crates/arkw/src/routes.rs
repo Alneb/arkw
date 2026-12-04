@@ -206,37 +206,50 @@ async fn content(
                 .map_err(|e| AppError::Internal(e.to_string()))?;
             return Ok(Redirect::to(&content_url(&book.name, &target.path)).into_response());
         }
-        let etag = etag(&book, &entry);
+        let raw_mime = book
+            .archive
+            .entry_mime(&entry)
+            .unwrap_or("application/octet-stream");
+        let is_html = raw_mime.starts_with("text/html");
+        // Salt the ETag for HTML so the injected in-book bar is part of the
+        // served representation's identity: bumping its version re-validates.
+        let etag = etag(&book, &entry, is_html);
         if if_none_match
             .as_ref()
             .is_some_and(|v| v.as_bytes() == etag.as_bytes())
         {
             return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
         }
-        let mime = content_type(
-            book.archive
-                .entry_mime(&entry)
-                .unwrap_or("application/octet-stream"),
-        );
-        let body = book
+        let mime = content_type(raw_mime);
+        let mut body = book
             .archive
             .read_blob(&entry)
             .map_err(|e| AppError::Internal(e.to_string()))?;
+        if is_html {
+            // A bit of arkw inside the book: a floating Library/search bar,
+            // injected without reframing or restyling the book's own page.
+            body = views::inject_book_bar(body, &book.name, book.title());
+        }
         Ok(ranged_response(body, range.as_deref(), mime, etag))
     })
     .await
 }
 
 /// Strong ETag: archive UUID + entry index. A ZIM's content never changes for
-/// a given UUID, so this is exact; a monthly update gets a new UUID.
-fn etag(book: &Book, entry: &Entry) -> String {
+/// a given UUID, so this is exact; a monthly update gets a new UUID. HTML pages
+/// carry the in-book-bar version too, since the bar is injected into them.
+fn etag(book: &Book, entry: &Entry, html: bool) -> String {
     let uuid: String = book
         .archive
         .uuid()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    format!("\"{uuid}-{}\"", entry.index)
+    if html {
+        format!("\"{uuid}-{}-b{}\"", entry.index, views::BOOK_BAR_VERSION)
+    } else {
+        format!("\"{uuid}-{}\"", entry.index)
+    }
 }
 
 /// Text types get an explicit charset (ZIM content is UTF-8 by spec) unless the
@@ -874,6 +887,38 @@ mod http_tests {
         .await;
         assert_eq!(st, StatusCode::PARTIAL_CONTENT);
         assert_eq!(part, body[..10]);
+
+        // The in-book bar is injected into HTML pages (a Library link + a
+        // book-scoped search), before the closing body tag, but never into
+        // non-HTML assets.
+        let page = String::from_utf8_lossy(&body);
+        assert!(
+            page.contains("id=\"__arkw\""),
+            "in-book bar: {}",
+            &page[..200]
+        );
+        assert!(page.contains("href=\"/\""), "library link in bar");
+        assert!(
+            page.contains("name=\"books.name\" value=\"fmhy.net_2026-01-24\""),
+            "book-scoped search"
+        );
+        if let Some(bodypos) = page.to_lowercase().rfind("</body>") {
+            assert!(
+                page[..bodypos].contains("id=\"__arkw\""),
+                "bar sits before </body>"
+            );
+        }
+        let (st, _, js) = get(
+            &app,
+            &format!("/content/{BOOK}/assets/app.DOo0FcF1.js"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            !String::from_utf8_lossy(&js).contains("__arkw"),
+            "no bar in non-HTML assets"
+        );
 
         // Old-namespace URL form still resolves.
         let (st, _, _) = get(&app, &format!("/content/{BOOK}/A/index.html"), None).await;

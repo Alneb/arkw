@@ -21,7 +21,10 @@ trustworthy — not a web app, not a dashboard.
    a navigation. Caching (ETags, immutable content) does the speed work.
 3. **Content owns the page.** arkw's chrome (header, footer) is thin and gets
    out of the way; the book's own HTML, once you are inside `/content/…`, is
-   never reframed or injected into. We do not wrap article pages.
+   never reframed, reflowed or restyled. The one exception is a single,
+   style-isolated floating bar (the "in-book bar", below) injected before
+   `</body>` — a Library link and a book-scoped search — so a reader is never
+   stranded with no way back. It touches nothing else on the page.
 4. **Legible before pretty.** Reading-length line measure, generous leading,
    real type scale. Colour is used sparingly and always has a non-colour cue
    (never colour alone for state).
@@ -34,29 +37,36 @@ trustworthy — not a web app, not a dashboard.
 ## Visual system
 
 ### Type
-- **UI / body:** system UI stack (no web fonts — offline, no external assets).
+- **UI / body:** system UI sans stack (no web fonts — offline, no external
+  assets).
+- **Brand & headings:** a system **serif** stack (`--serif`: Iowan Old Style /
+  Palatino / Georgia / serif) for the wordmark, `h1`/hero and shelf headings —
+  a quiet reading-room character against the sans body. Still zero web fonts.
 - **Reading measure:** `main` capped near 72rem for the shelf grid, but prose
   (descriptions, article listings) capped near 38rem.
 - **Scale (rem):** 0.8 / 0.9 / 1.0 / 1.25 / 1.6 / 2.0. One step between levels;
   no jumps.
+- **Mark:** a small 45°-rotated teal square (a "keystone") precedes the
+  wordmark — arkw's only logo, drawn in CSS, no image.
 
-### Colour — "warm paper"
-Carried over from the interim palette and promoted to the system. Paper-white
-warm background, near-black warm ink, a single muted blue accent. One semantic
-red for errors. Everything else is greys derived from the ink.
+### Colour — "warm paper & teal ink"
+Paper-warm background, near-black warm ink, a single **archival teal** accent
+(not a generic blue — it is what gives arkw its own identity). One semantic red
+for errors. Everything else is greys derived from the ink.
 
 | token      | light     | dark      | use                                  |
 |------------|-----------|-----------|--------------------------------------|
-| `--bg`     | `#fbfaf7` | `#161614` | page                                 |
-| `--fg`     | `#1d1c1a` | `#ebe8e2` | ink                                  |
-| `--muted`  | `#6b6760` | `#9a958c` | secondary text, facts                |
-| `--card`   | `#ffffff` | `#1f1e1b` | raised surfaces (book cards, inputs) |
-| `--line`   | `#e6e2da` | `#2e2c28` | hairlines, borders                   |
-| `--accent` | `#3a5a8c` | `#8fb0e3` | links, focus, selected               |
-| `--mark`   | `#ffe58a` | `#6b5a12` | search-hit highlight                 |
-| `--error`  | `#c0392b` | `#e07b6f` | failures                             |
+| `--bg`     | `#faf7f1` | `#141513` | page                                 |
+| `--fg`     | `#1c1b19` | `#ebe8e2` | ink                                  |
+| `--muted`  | `#6a655c` | `#9a958c` | secondary text, facts                |
+| `--card`   | `#fffdf9` | `#1f201d` | raised surfaces (book cards, inputs) |
+| `--line`   | `#e7e1d6` | `#2e2f2a` | hairlines, borders                   |
+| `--accent` | `#1f6f6b` | `#5cc2bb` | links, focus, selected, the mark     |
+| `--mark`   | `#ffe08a` | `#6b5a12` | search-hit highlight                 |
+| `--error`  | `#b5402e` | `#e58071` | failures                             |
 
-Accent is used for interaction (links/focus), never as a large fill. Category
+Accent is used for interaction (links/focus) and the mark, never as a large
+fill. Category
 accents (per `_category:` — wikipedia, stackexchange, …) are **deferred**: a
 single accent reads as one coherent product; per-category colour is a later
 opt-in, and must still pass contrast in both schemes.
@@ -86,6 +96,12 @@ opt-in, and must still pass contrast in both schemes.
   with `<mark>` highlights, a meta line (book when multi · words · relevance%);
   a "titles" aside for jump-to-article matches; a prev/next pager. (Already
   built in the interim UI; Phase 3 restyles, keeps the markup.)
+- **In-book bar:** inside `/content/…`, a collapsed "arkw" pill (bottom-right,
+  `<details>`, no JS) that opens to a Library link, the book title, and a search
+  field scoped to that book (`books.name=` prefilled). Injected into served
+  HTML before `</body>`, scoped under `#__arkw` with `!important` and
+  `all: initial` so neither its styles nor the book's leak across. The served
+  HTML's ETag carries a bar version so a bar change re-validates caches.
 - **Footer:** version · source link (AGPL-3.0 §13 obligation — keep).
 - **Empty / error states:** a single calm line, never a stack trace; errors in
   `--error` with a text label, plus a route home.

@@ -98,8 +98,17 @@ enforced by the type system.
 
 ## Building: one self-contained binary
 
-The user's requirement: everything bundled in the optimized binary. The release
-`arkw` has **only glibc dynamic** (`libc`, `libm`, `libgcc_s`, the loader):
+The user's requirement: everything bundled in the optimized binary. Two build
+flavours share one recipe:
+
+- **Shipped builds** (GitHub Release tarballs and the container image) are
+  built in the Dockerfile's Alpine stage. Alpine's toolchain is musl, so the
+  binary is **fully static**, with no dynamic dependencies at all. It runs on
+  any Linux of its architecture and lets the image be `FROM scratch`.
+- **Local / CI glibc builds** (`cargo build --release` on Fedora/Ubuntu) have
+  **only glibc dynamic** (`libc`, `libm`, `libgcc_s`, the loader).
+
+What gets bundled, in both:
 
 | dependency | how it is bundled |
 |---|---|
@@ -110,11 +119,28 @@ The user's requirement: everything bundled in the optimized binary. The release
 | zstd | the `zstd` crate always builds libzstd statically. |
 | libstdc++ | static when `libstdc++.a` is available (`ARKW_STATIC_STDCXX=auto`, default; `=1` makes it mandatory — CI release; `=0` forces dynamic). Fedora needs the `libstdc++-static` package; Ubuntu ships it with g++. |
 
-Verify with `bash docs/scripts/check-binary-deps.sh` (`STRICT_STDCXX=1` to also
-forbid `libstdc++.so`). Release binary: ~3 MB.
+| allocator | `mimalloc` (`#[global_allocator]`, compiled from source). musl's own malloc serialises a multi-threaded server, and mimalloc also beats glibc's. |
 
-A fully static binary (musl, no glibc) is possible later but needs a musl C++
-toolchain for Xapian; glibc-dynamic was judged enough (every target has glibc).
+Verify with `bash docs/scripts/check-binary-deps.sh`. It passes a fully static
+binary outright; for a dynamic one it allows only glibc (`STRICT_STDCXX=1` also
+forbids `libstdc++.so`).
+
+**Release profile** (`Cargo.toml`): `opt-level=3`, `lto="fat"` (whole-program
+LTO across all Rust crates), `codegen-units=1`, `debug=false`,
+`strip="symbols"`, `incremental=false`. Fat LTO made the glibc build about
+1.5 min and 5.7 MB stripped (session 002). The C++ side (libxapian, shim) is
+`-O2` from its own build and is not part of Rust's LTO.
+
+### Container image (`Dockerfile`)
+
+`builder` (rust:1-alpine: build-xapian.sh in its own cached layer, then
+`cargo build --release --locked`, then the deps check) → `artifact` (scratch +
+`/arkw`, for `--output type=local`) → `runtime` (scratch + `/arkw`,
+`USER 65534:65534`, `ARKW_ZIM_DIR=/zims`, `ARKW_LISTEN=0.0.0.0:8080`, `EXPOSE
+8080`). Nothing else is needed at runtime: no shell, no CA certificates (arkw
+makes no outgoing connections), no `/etc/passwd` (numeric uid). The mounted
+ZIM dir must be readable by uid 65534. There is no `HEALTHCHECK`, since
+scratch has no curl; orchestrators should probe `GET /healthz`.
 
 Gotcha: `ccache` (on PATH on Fedora) fails in read-only sandboxes/caches;
 `.cargo/config.toml` sets `CCACHE_DISABLE=1` and build-xapian.sh does too.
@@ -133,10 +159,35 @@ Gotcha: `ccache` (on PATH on Fedora) fails in read-only sandboxes/caches;
 - libxapian is cached by `hashFiles('docs/scripts/build-xapian.sh')`: bumping
   the version (which edits the script) rebuilds it.
 
+## Releases (`.github/workflows/release.yml`)
+
+Triggered by a tag `vX.Y.Z`, which must equal `Cargo.toml`'s version.
+`workflow_dispatch` runs a dry run that publishes nothing. Per architecture,
+natively on `ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64), with no
+QEMU:
+
+1. `docker buildx build --target artifact` extracts the static binary
+   (buildx layer cache in GHA, scoped per arch);
+2. assert it is statically linked, then smoke it (serve `climate.zim`, a
+   `glaciers` search must return `<mark>` hits);
+3. package `arkw-vX.Y.Z-<arch>-linux-musl.tar.gz` (binary + LICENSE + README)
+   and its sha256;
+4. build the `runtime` image from the same cache and smoke it as uid 65534
+   (`/healthz` must say `books=1`);
+5. push `ghcr.io/<owner>/arkw:X.Y.Z-<arch>`.
+
+Then `publish` merges the arch images into a multi-arch
+`:X.Y.Z`/`:X.Y`/`:latest` (`buildx imagetools create`) and creates the GitHub
+Release with the tarballs and a combined `SHA256SUMS`.
+
 ## Licensing
 
-`libxapian` is **GPL-2.0+**; linking it makes a distributed arkw a GPL work, so
-arkw is **GPL-3.0-or-later**. Revisiting the Xapian dependency is the only path
+arkw is **AGPL-3.0-or-later** (the user's choice, session 002). The statically
+linked `libxapian` is **GPL-2.0-or-later**, so it can be used under GPLv3,
+whose §13 explicitly permits combining it with AGPLv3 code. AGPL §13 requires
+offering the source to network users of a modified version, so every page's
+footer links to `CARGO_PKG_REPOSITORY`; a fork must update `repository` in
+`Cargo.toml`. Because Xapian is copyleft anyway, revisiting it is the only path
 to a permissive license.
 
 ## Test ZIMs

@@ -10,7 +10,7 @@ metadata:
 A from-scratch Rust replacement for `kiwix-serve`: serve offline ZIM archives
 with embedded-Xapian full-text search, a lean axum+htmx UI, and **live
 hot-reload** of the ZIM directory. Public on GitHub (`alneb/arkw`,
-`GPL-3.0-or-later`, because it links GPL `libxapian`). Deployment specifics,
+`AGPL-3.0-or-later`, chosen by the user; it links GPL-2.0+ `libxapian`). Deployment specifics,
 hosts and local-sandbox notes live in the gitignored `private.md`
 ([[private-deploy]]). Read it if present, and never commit it.
 
@@ -54,9 +54,18 @@ hosts and local-sandbox notes live in the gitignored `private.md`
 
 ## Standing requirements
 
-- **One self-contained release binary**: only glibc dynamic. Enforced by
-  `docs/scripts/check-binary-deps.sh` (CI runs it strict). Never add a
+- **One self-contained release binary**: shipped builds are fully static
+  (musl, built in the Dockerfile's Alpine stage); local glibc builds have only
+  glibc dynamic. Enforced by `docs/scripts/check-binary-deps.sh`. Never add a
   dependency that links a system `.so` without its static option.
+- **Release profile**: fat LTO, codegen-units=1, no debug info, stripped (the
+  user asked: "use LTO no debug symbols and optimized").
+- **Container**: as simple as possible and non-root (the user's words) →
+  `FROM scratch` + the static binary, `USER 65534:65534`.
+- **Releases**: tag `vX.Y.Z` → `.github/workflows/release.yml` → GitHub
+  Release tarballs (amd64 + arm64 musl) + `ghcr.io/alneb/arkw` multi-arch.
+- **License: AGPL-3.0-or-later** (the user: "the licence is agpl"). Every page
+  has a footer link to the source (AGPL §13).
 - **GitHub CI** builds, tests against the public ZIMs, and smoke-tests the
   release binary with a real search (`.github/workflows/ci.yml`).
 

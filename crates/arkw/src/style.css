@@ -39,3 +39,6 @@ p.meta { margin: 0; font-size: .85rem; color: var(--muted); }
 p.error { color: #c0392b; }
 nav.pager { display: flex; gap: 1.5rem; margin: 1rem 0 2rem; }
 @media (prefers-color-scheme: dark) { p.snippet mark { background: var(--mark, #6b5a12); } }
+
+footer.site { margin: 3rem 0 1.5rem; text-align: center; font-size: .8rem; color: var(--muted); }
+footer.site a { color: inherit; }

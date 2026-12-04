@@ -1,0 +1,21 @@
+# Keep the build context small and reproducible: the image builds its own
+# libxapian and binary, and never sees local ZIMs or private notes.
+target
+.deps
+fixtures
+.git
+docs/memory
+**/*.zim
+# Editor / shell dotfiles that may sit in the repo root.
+.claude
+.idea
+.vscode
+.bashrc
+.bash_profile
+.zshrc
+.zprofile
+.profile
+.gitconfig
+.gitmodules
+.mcp.json
+.ripgreprc

@@ -29,6 +29,12 @@ fn page(title: &str, body: Markup) -> Markup {
                     }
                 }
                 main { (body) }
+                // AGPL-3.0 §13: offer the source to everyone using the service.
+                footer.site {
+                    "arkw " (env!("CARGO_PKG_VERSION")) " · "
+                    a href=(env!("CARGO_PKG_REPOSITORY")) { "source" }
+                    " (AGPL-3.0)"
+                }
             }
         }
     }

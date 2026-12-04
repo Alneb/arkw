@@ -23,6 +23,7 @@ tracing-subscriber.workspace = true
 fastrand.workspace = true
 percent-encoding.workspace = true
 unicode-normalization.workspace = true
+mimalloc.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]

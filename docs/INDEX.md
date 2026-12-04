@@ -9,6 +9,8 @@
 - [scripts/check-binary-deps.sh](scripts/check-binary-deps.sh) — assert the release binary is self-contained (only glibc dynamic).
 - [scripts/fetch-test-zims.sh](scripts/fetch-test-zims.sh) — download the public openzim test ZIMs into `fixtures/` (pinned, hashed; CI uses it).
 - [../.github/workflows/ci.yml](../.github/workflows/ci.yml) — CI: gate + self-contained release binary artifact.
+- [../.github/workflows/release.yml](../.github/workflows/release.yml) — on tag `vX.Y.Z`: static musl binaries (amd64/arm64) as a GitHub Release + multi-arch `FROM scratch` image on GHCR.
+- [../Dockerfile](../Dockerfile) — Alpine builder → static binary → `scratch` runtime as uid 65534.
 
 ## Roadmap (phases)
 

@@ -8,6 +8,12 @@
 //!
 //! Logging is `tracing`, filtered by `RUST_LOG` (default `info`).
 
+/// mimalloc everywhere: release binaries are static musl builds, and musl's
+/// own allocator serialises a multi-threaded server; mimalloc is also faster
+/// than glibc's for this workload. Compiled in from source (no system lib).
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod fts;
 mod library;
 mod routes;

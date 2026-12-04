@@ -5,7 +5,7 @@ members = ["crates/zim", "crates/xapian-sys", "crates/arkw"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "AGPL-3.0-or-later"
 repository = "https://github.com/alneb/arkw"
 rust-version = "1.80"
 
@@ -33,10 +33,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 fastrand = "2"
 percent-encoding = "2"
 unicode-normalization = "0.1"
+mimalloc = { version = "0.1", default-features = false }
 
-# Smaller, faster release binary.
+# Release = what ships (GitHub release tarballs and the container image):
+# fully optimised, whole-program ("fat") LTO across every Rust crate, one
+# codegen unit so LLVM sees everything at once, no debug info, and symbols
+# stripped. Slower to build (~1-2 min more), smaller and faster to run.
+# (The C++ side — libxapian and the shim — is compiled with -O2 by its own
+# build and is not part of Rust's LTO.)
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
-strip = true
+debug = false
+strip = "symbols"
+incremental = false

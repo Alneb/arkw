@@ -1,0 +1,154 @@
+# arkw releases: push a tag `vX.Y.Z` (matching Cargo.toml's version) and this
+# publishes
+#   - GitHub Release with binaries: arkw-vX.Y.Z-{x86_64,aarch64}-linux-musl.tar.gz
+#     + SHA256SUMS
+#   - container image: ghcr.io/<owner>/arkw:{X.Y.Z, X.Y, latest} (amd64 + arm64)
+#
+# Both come from ONE build per architecture (the Dockerfile's builder stage):
+# the tarball binary is extracted from it (`--target artifact`), the image is
+# its `runtime` stage (FROM scratch: just the binary, uid 65534). Release
+# profile = fat LTO, codegen-units=1, no debug info, stripped (Cargo.toml).
+# Built on Alpine, so the binary is fully static (musl): it runs on any Linux.
+#
+# Each architecture builds natively on its own runner (no QEMU emulation, which
+# would take an hour for Xapian + LTO). `workflow_dispatch` runs everything
+# except publishing — a dry run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  build:
+    name: build ${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            triple: x86_64-linux-musl
+            runner: ubuntu-24.04
+          - arch: arm64
+            triple: aarch64-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version (tag must match Cargo.toml)
+        id: v
+        run: |
+          cargo_v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$PUBLISH" = true ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            [ "$tag" = "$cargo_v" ] || { echo "tag v$tag != Cargo.toml $cargo_v"; exit 1; }
+          fi
+          echo "version=$cargo_v" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/arkw" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Expose ACTIONS_RUNTIME_TOKEN/ACTIONS_CACHE_URL to `run:` steps so plain
+      # `docker buildx` can use the GitHub Actions layer cache (type=gha).
+      - uses: crazy-max/ghaction-github-runtime@v3
+
+      - name: Build release binary (Dockerfile builder stage)
+        run: |
+          docker buildx build --target artifact --output type=local,dest=out \
+            --cache-from type=gha,scope=${{ matrix.arch }} \
+            --cache-to type=gha,mode=max,scope=${{ matrix.arch }} .
+
+      - name: Binary must be fully static
+        run: |
+          file out/arkw
+          file out/arkw | grep -qE 'statically linked|static-pie linked' || { echo "not static"; exit 1; }
+
+      - name: Fetch test ZIMs
+        run: bash docs/scripts/fetch-test-zims.sh
+
+      - name: Smoke test the binary
+        run: |
+          lib="$RUNNER_TEMP/lib"; mkdir -p "$lib"; cp fixtures/climate.zim "$lib/"
+          ./out/arkw --zim-dir "$lib" --listen 127.0.0.1:18080 & pid=$!
+          for _ in $(seq 50); do curl -sf http://127.0.0.1:18080/healthz && break; sleep 0.1; done
+          curl -sf 'http://127.0.0.1:18080/search?pattern=glaciers&books.name=climate' | grep -q '<mark>'
+          kill "$pid"
+
+      - name: Package
+        run: |
+          name="arkw-v${{ steps.v.outputs.version }}-${{ matrix.triple }}"
+          mkdir "$name" && cp out/arkw LICENSE README.md "$name/"
+          tar czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          ls -l "$name.tar.gz" out/arkw
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: arkw-v*.tar.gz*
+          if-no-files-found: error
+
+      - name: Build runtime image
+        run: |
+          docker buildx build --target runtime --load \
+            -t arkw:test \
+            --cache-from type=gha,scope=${{ matrix.arch }} .
+
+      - name: Smoke test the image
+        run: |
+          # Runs as uid 65534 from a scratch image: proves nothing else is needed.
+          docker run -d --name arkw -p 18081:8080 -v "$RUNNER_TEMP/lib:/zims:ro" arkw:test
+          [ "$(docker inspect -f '{{.Config.User}}' arkw)" = "65534:65534" ]
+          for _ in $(seq 50); do curl -sf http://127.0.0.1:18081/healthz && break; sleep 0.2; done
+          [ "$(curl -sf http://127.0.0.1:18081/healthz)" = "ok books=1" ] || { docker logs arkw; exit 1; }
+          docker rm -f arkw
+
+      - name: Push arch image
+        if: env.PUBLISH == 'true'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          t="${{ steps.v.outputs.image }}:${{ steps.v.outputs.version }}-${{ matrix.arch }}"
+          docker tag arkw:test "$t" && docker push "$t"
+
+  publish:
+    name: publish release + multi-arch image
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Multi-arch manifest (X.Y.Z, X.Y, latest)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          v="${GITHUB_REF_NAME#v}"; img="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/arkw"
+          docker buildx imagetools create \
+            -t "$img:$v" -t "$img:${v%.*}" -t "$img:latest" \
+            "$img:$v-amd64" "$img:$v-arm64"
+
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist && cat *.sha256 > SHA256SUMS && rm *.sha256
+          gh release create "$GITHUB_REF_NAME" --title "arkw $GITHUB_REF_NAME" \
+            --generate-notes arkw-*.tar.gz SHA256SUMS

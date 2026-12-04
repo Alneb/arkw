@@ -35,6 +35,18 @@ fn main() -> anyhow::Result<()> {
         );
     }
 
+    // Text metadata (`M/*`): what the OPDS catalog and library page read.
+    println!("-- metadata --");
+    for name in [
+        "Name", "Title", "Description", "Language", "Creator", "Publisher", "Date",
+        "Flavour", "Tags", "Counter", "Source", "Scraper",
+    ] {
+        if let Some(v) = a.metadata_str(name) {
+            let short: String = v.chars().take(120).collect();
+            println!("  M/{name} = {short:?}");
+        }
+    }
+
     // Locate the full-text index and confirm it is directly accessible.
     for path in ["fulltext/xapian", "title/xapian"] {
         match a.entry_by_path(b'X', path) {

@@ -2,6 +2,8 @@
 //! real look is designed from scratch in Phase 3 (`docs/UI.md`). Keep markup
 //! semantic so the Phase-3 stylesheet can restyle without rewriting handlers.
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use maud::{html, Markup, PreEscaped, DOCTYPE};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -11,7 +13,10 @@ use crate::routes::{content_url, SearchResults};
 
 pub const STYLE_CSS: &str = include_str!("style.css");
 
-fn page(title: &str, body: Markup) -> Markup {
+/// The shared page chrome. `header_search` shows the compact search field in
+/// the top bar — on for every page except the home page, which leads with its
+/// own search hero instead (so the field is never shown twice).
+fn page(title: &str, header_search: bool, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -26,8 +31,10 @@ fn page(title: &str, body: Markup) -> Markup {
             body {
                 header.top {
                     a.brand href="/" { "arkw" }
-                    form.search action="/search" method="get" {
-                        input type="search" name="pattern" placeholder="Search all books…" aria-label="Search";
+                    @if header_search {
+                        form.search action="/search" method="get" {
+                            input type="search" name="pattern" placeholder="Search all books…" aria-label="Search";
+                        }
                     }
                 }
                 main { (body) }
@@ -42,19 +49,81 @@ fn page(title: &str, body: Markup) -> Markup {
     }
 }
 
+/// The library front door: a search hero, then the shelf. The shelf is grouped
+/// into sections by `_category:` when the library spans more than one category
+/// (a shape-based choice, not a mode switch); a single-category or
+/// category-less library gets one flat grid.
 pub fn home(lib: &Library) -> Markup {
+    let n = lib.len();
+    let books = plural(n, "book", "books");
+    let groups = group_by_category(lib);
     page(
         "Library",
+        false,
         html! {
-            h1 { "Library" small { " · " (lib.len()) " books" } }
-            @if lib.len() == 0 {
-                p.empty { "No ZIM archives found yet. New files in the library folder appear here automatically." }
+            section.hero {
+                p.hero-sub { "Offline library · " (n) " " (books) }
+                form.hero-search action="/search" method="get" {
+                    input type="search" name="pattern"
+                        placeholder=(format!("Search {n} {books}…"))
+                        aria-label="Search all books" autofocus;
+                    button type="submit" { "Search" }
+                }
             }
-            ul.books {
-                @for b in lib.books() { li { (book_card(b)) } }
+            @if n == 0 {
+                p.empty { "No ZIM archives found yet. New files in the library folder appear here automatically." }
+            } @else if groups.len() <= 1 {
+                ul.books { @for b in lib.books() { li { (book_card(b)) } } }
+            } @else {
+                @for (cat, books) in &groups {
+                    section.shelf {
+                        h2.shelf-head { (cat) " " small { (books.len()) } }
+                        ul.books { @for b in books { li { (book_card(b)) } } }
+                    }
+                }
             }
         },
     )
+}
+
+/// "1 book" / "3 books".
+fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
+    if n == 1 {
+        one
+    } else {
+        many
+    }
+}
+
+/// Group the shelf by `_category:`, keyed by a display name; books without a
+/// category fall under "Other", which always sorts last.
+fn group_by_category(lib: &Library) -> Vec<(String, Vec<&Arc<Book>>)> {
+    use std::collections::BTreeMap;
+    let mut map: BTreeMap<String, Vec<&Arc<Book>>> = BTreeMap::new();
+    for b in lib.books() {
+        let key = b
+            .category()
+            .map(prettify_category)
+            .unwrap_or_else(|| "Other".to_string());
+        map.entry(key).or_default().push(b);
+    }
+    let mut out: Vec<_> = map.into_iter().collect();
+    out.sort_by(|a, b| (a.0 == "Other", &a.0).cmp(&(b.0 == "Other", &b.0)));
+    out
+}
+
+/// `wikipedia` → "Wikipedia", `stack_exchange` → "Stack Exchange".
+fn prettify_category(cat: &str) -> String {
+    cat.split('_')
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().chain(c).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn book_card(b: &Book) -> Markup {
@@ -85,6 +154,7 @@ pub fn search(r: &SearchResults) -> Markup {
     let multi = r.multi;
     page(
         &format!("Search: {}", r.pattern),
+        true,
         html! {
             h1 { "Results for “" (r.pattern) "”" }
             @if let Some(s) = &r.label { p.note { "In: " code { (s) } } }
@@ -165,6 +235,7 @@ fn page_href(r: &SearchResults, start: u32) -> String {
 pub fn error_page(status: StatusCode, msg: &str) -> Markup {
     page(
         status.canonical_reason().unwrap_or("Error"),
+        true,
         html! {
             h1 { (status.as_u16()) " — " (status.canonical_reason().unwrap_or("Error")) }
             p { (msg) }

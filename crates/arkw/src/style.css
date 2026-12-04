@@ -74,6 +74,39 @@ h2 { font-size: var(--t-lg); font-weight: 600; }
 .empty, .note { color: var(--muted); }
 .note code { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 .3em; font-size: .9em; }
 
+/* ── home: search hero ──────────────────────────────────────────────────── */
+section.hero {
+  text-align: center; padding: var(--s-12) var(--s-4) var(--s-8);
+  max-width: var(--measure-prose); margin: 0 auto;
+}
+.hero-sub { color: var(--muted); font-size: var(--t-sm); margin: 0 0 var(--s-3); letter-spacing: .02em; }
+form.hero-search { display: flex; gap: var(--s-2); }
+form.hero-search input {
+  flex: 1; padding: var(--s-3) var(--s-4); font: inherit; font-size: var(--t-lg);
+  border: 1px solid var(--line); border-radius: var(--r-lg);
+  background: var(--card); color: var(--fg);
+  transition: border-color 120ms ease;
+}
+form.hero-search input:hover { border-color: var(--muted); }
+form.hero-search button {
+  padding: 0 var(--s-6); font: inherit; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--accent); border-radius: var(--r-lg);
+  background: var(--accent); color: var(--bg);
+  transition: filter 120ms ease;
+}
+form.hero-search button:hover { filter: brightness(1.08); }
+
+/* ── home: category shelves ─────────────────────────────────────────────── */
+section.shelf { margin-bottom: var(--s-8); }
+.shelf-head {
+  font-size: var(--t-lg); font-weight: 600; margin: 0 0 var(--s-3);
+  padding-bottom: var(--s-2); border-bottom: 1px solid var(--line);
+}
+.shelf-head small {
+  color: var(--muted); font-weight: 400; font-size: var(--t-sm);
+  margin-left: var(--s-1);
+}
+
 /* ── the shelf ──────────────────────────────────────────────────────────── */
 ul.books {
   list-style: none; padding: 0; margin: 0;

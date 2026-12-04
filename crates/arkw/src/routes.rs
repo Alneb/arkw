@@ -8,7 +8,9 @@
 //! | `/content/{book}/{*path}`               | an entry, with its stored MIME type      |
 //! | `/random?content={book}`                | 302 → a random article                   |
 //! | `/suggest?content={book}&term=&count=`  | JSON title suggestions (kiwix shape)     |
-//! | `/search?pattern=&books.name=&start=&pageLength=` | full-text search (Xapian), title fallback |
+//! | `/search?pattern=&books.name=&start=&pageLength=&format=` | full-text search (Xapian), title fallback; `format=xml` = OpenSearch RSS |
+//! | `/search/searchdescription.xml`         | OpenSearch description of `/search`      |
+//! | `/catalog/…`                            | OPDS catalog (`catalog.rs`)              |
 //! | `/healthz`                              | liveness + book count                    |
 //! | `/_arkw/…`                              | arkw's own assets (CSS, illustrations)   |
 //!
@@ -20,7 +22,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
@@ -31,7 +33,8 @@ use zim::Entry;
 
 use crate::fts;
 use crate::library::{Book, LibraryHandle};
-use crate::views;
+use crate::select::{self, Params};
+use crate::{catalog, opensearch, views};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -48,6 +51,8 @@ pub fn router(state: AppState) -> Router {
         .route("/random", get(random))
         .route("/suggest", get(suggest))
         .route("/search", get(search))
+        .route("/search/searchdescription.xml", get(opensearch::description))
+        .merge(catalog::router())
         .route("/_arkw/style.css", get(style_css))
         .route("/_arkw/illustration/{book}", get(illustration))
         .fallback(|| async { AppError::NotFound("No such page.".into()) })
@@ -81,7 +86,7 @@ impl IntoResponse for AppError {
     }
 }
 
-type AppResult<T> = Result<T, AppError>;
+pub type AppResult<T> = Result<T, AppError>;
 
 fn find_book(state: &AppState, id: &str) -> AppResult<Arc<Book>> {
     state
@@ -461,20 +466,6 @@ fn capitalize(s: &str) -> String {
     }
 }
 
-#[derive(Deserialize)]
-pub struct SearchQuery {
-    pub pattern: Option<String>,
-    #[serde(rename = "books.name")]
-    pub books_name: Option<String>,
-    /// Older kiwix spelling of `books.name`.
-    pub content: Option<String>,
-    /// 0-based offset of the first result shown (kiwix `start`).
-    pub start: Option<u32>,
-    /// Results per page (kiwix `pageLength`).
-    #[serde(rename = "pageLength")]
-    pub page_length: Option<u32>,
-}
-
 /// Default / maximum results per page (kiwix-serve caps `pageLength` at 140).
 const PAGE_LEN_DEFAULT: u32 = 25;
 const PAGE_LEN_MAX: u32 = 140;
@@ -499,7 +490,12 @@ const TITLE_HITS_WITHOUT_FTS: usize = 25;
 /// Everything the search page renders.
 pub struct SearchResults {
     pub pattern: String,
-    pub scope: Option<String>,
+    /// What the search was narrowed to (book names or a filter), `None` = all.
+    pub label: Option<String>,
+    /// The book-selection query pairs, carried into pager links.
+    pub select_params: Vec<(String, String)>,
+    /// More than one book searched: label each hit with its book.
+    pub multi: bool,
     pub start: u32,
     pub page_len: u32,
     /// Sum of Xapian's per-book match estimates.
@@ -515,26 +511,35 @@ pub struct SearchResults {
     pub errors: Vec<String>,
 }
 
-/// Search one or all books. Books with an embedded Xapian index get real
-/// full-text search with highlighted snippets; the others get title matches.
-async fn search(
-    State(state): State<AppState>,
-    Query(q): Query<SearchQuery>,
-) -> AppResult<impl IntoResponse> {
-    let pattern = q.pattern.unwrap_or_default().trim().to_owned();
-    let scope = q.books_name.or(q.content).filter(|s| !s.is_empty());
-    let books: Vec<Arc<Book>> = match &scope {
-        Some(id) => vec![find_book(&state, id)?],
-        None => state.lib.load().books().cloned().collect(),
+/// Response format of `/search` (`format=xml` → OpenSearch RSS, as kiwix).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SearchFormat {
+    Html,
+    Xml,
+}
+
+/// Search one, several or all books (see `select::for_search` for how the
+/// books are chosen). Books with an embedded Xapian index get real full-text
+/// search with highlighted snippets; the others get title matches.
+async fn search(State(state): State<AppState>, RawQuery(raw): RawQuery) -> AppResult<Response> {
+    let p = Params::parse(raw.as_deref());
+    let format = match p.get("format") {
+        None | Some("html") => SearchFormat::Html,
+        Some("xml") => SearchFormat::Xml,
+        Some(f) => return Err(AppError::BadRequest(format!("Unknown format “{f}”."))),
     };
-    let start = q.start.unwrap_or(0);
-    let page_len = q
-        .page_length
+    let pattern = p.get("pattern").unwrap_or_default().to_owned();
+    let sel = select::for_search(&state.lib.load(), &p)?;
+    let start = p.num::<u32>("start")?.unwrap_or(0);
+    let page_len = p
+        .num::<u32>("pageLength")?
         .unwrap_or(PAGE_LEN_DEFAULT)
         .clamp(1, PAGE_LEN_MAX);
     let mut res = SearchResults {
         pattern,
-        scope,
+        label: sel.label,
+        select_params: sel.params,
+        multi: sel.books.len() > 1,
         start,
         page_len,
         estimated: 0,
@@ -542,15 +547,22 @@ async fn search(
         title_groups: Vec::new(),
         errors: Vec::new(),
     };
-    if res.pattern.is_empty() {
-        return Ok(views::search(&res));
+    if !res.pattern.is_empty() {
+        let books = sel.books;
+        res = blocking(move || {
+            run_search(&mut res, books);
+            Ok(res)
+        })
+        .await?;
     }
-    let res = blocking(move || {
-        run_search(&mut res, books);
-        Ok(res)
+    Ok(match format {
+        SearchFormat::Html => views::search(&res).into_response(),
+        SearchFormat::Xml => (
+            [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")],
+            opensearch::results(&res),
+        )
+            .into_response(),
     })
-    .await?;
-    Ok(views::search(&res))
 }
 
 /// The blocking part of `/search`.

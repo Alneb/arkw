@@ -196,7 +196,7 @@ fn tidy_snippet(s: &str) -> String {
 
 /// Strip diacritics (`Café Ñandú` → `Cafe Nandu`), as libzim does to both the
 /// indexed text and the query: decompose, drop combining marks, recompose.
-fn fold_accents(s: &str) -> String {
+pub(crate) fn fold_accents(s: &str) -> String {
     s.nfd().filter(|c| !is_combining_mark(*c)).nfc().collect()
 }
 

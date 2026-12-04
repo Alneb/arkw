@@ -14,11 +14,15 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod catalog;
 mod fts;
 mod library;
+mod opensearch;
 mod routes;
+mod select;
 mod views;
 mod watch;
+mod xml;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

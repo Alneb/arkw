@@ -20,6 +20,8 @@ fn page(title: &str, body: Markup) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " · arkw" }
                 link rel="stylesheet" href="/_arkw/style.css";
+                // Browsers offer "add search engine" from this.
+                link rel="search" type="application/opensearchdescription+xml" title="arkw" href="/search/searchdescription.xml";
             }
             body {
                 header.top {
@@ -80,12 +82,12 @@ fn book_card(b: &Book) -> Markup {
 pub fn search(r: &SearchResults) -> Markup {
     let shown_to = r.start as usize + r.hits.len();
     // Show which book a hit is from only when several books were searched.
-    let multi = r.scope.is_none();
+    let multi = r.multi;
     page(
         &format!("Search: {}", r.pattern),
         html! {
             h1 { "Results for “" (r.pattern) "”" }
-            @if let Some(s) = &r.scope { p.note { "In book: " code { (s) } } }
+            @if let Some(s) = &r.label { p.note { "In: " code { (s) } } }
             @for e in &r.errors { p.error { (e) } }
             @if r.pattern.is_empty() {
                 p.empty { "Type something to search for." }
@@ -154,8 +156,8 @@ fn page_href(r: &SearchResults, start: u32) -> String {
         enc(&r.pattern),
         r.page_len
     );
-    if let Some(s) = &r.scope {
-        href.push_str(&format!("&books.name={}", enc(s)));
+    for (k, v) in &r.select_params {
+        href.push_str(&format!("&{}={}", enc(k), enc(v)));
     }
     href
 }

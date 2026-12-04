@@ -39,6 +39,18 @@ pub struct BookMeta {
     pub language: Option<String>,
     pub creator: Option<String>,
     pub date: Option<String>,
+    /// `M/Name`: the book's stable identity across releases
+    /// (`wikipedia_en_climate_change`), unlike the file stem which carries a date.
+    pub name: Option<String>,
+    pub publisher: Option<String>,
+    pub flavour: Option<String>,
+    /// `M/Tags`, split on `;`. Tags starting with `_` are machine tags
+    /// (`_category:wikipedia`, `_ftindex:yes`).
+    pub tags: Vec<String>,
+    /// From `M/Counter`: entries whose MIME type is `text/html` (articles) and
+    /// `image/`/`video/`/`audio/` (media) — libzim's fallback definition.
+    pub article_count: u64,
+    pub media_count: u64,
     /// PNG bytes of `M/Illustration_48x48@1`, if present.
     pub illustration: Option<Vec<u8>>,
 }
@@ -50,6 +62,9 @@ pub struct Book {
     pub path: PathBuf,
     pub archive: Archive,
     pub meta: BookMeta,
+    /// The archive UUID, hyphenated lowercase hex: the book's id in the OPDS
+    /// catalog and in `/search?books.id=`.
+    pub uuid: String,
     /// Front-article URL indexes for `/random`, loaded on first use (can be
     /// tens of MB on Wikipedia, so never at scan time).
     front: OnceLock<Option<Vec<u32>>>,
@@ -73,10 +88,31 @@ impl Book {
             language: archive.metadata_str("Language"),
             creator: archive.metadata_str("Creator"),
             date: archive.metadata_str("Date"),
+            name: archive.metadata_str("Name"),
+            publisher: archive.metadata_str("Publisher"),
+            flavour: archive.metadata_str("Flavour"),
+            tags: archive
+                .metadata_str("Tags")
+                .map(|t| {
+                    t.split(';')
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            article_count: 0,
+            media_count: 0,
             illustration: archive.metadata("Illustration_48x48@1"),
         };
+        let mut meta = meta;
+        let counts = parse_counter(&archive.metadata_str("Counter").unwrap_or_default());
+        meta.article_count = counts.articles;
+        meta.media_count = counts.media;
+        let uuid = format_uuid(archive.uuid());
         Ok(Book {
             name,
+            uuid,
             path,
             archive,
             meta,
@@ -89,6 +125,27 @@ impl Book {
     /// Display title (`M/Title`, falling back to the book name).
     pub fn title(&self) -> &str {
         &self.meta.title
+    }
+
+    /// The book's languages (`M/Language` is a comma-separated list of
+    /// ISO 639-3 codes, e.g. `eng` or `eng,fra`).
+    pub fn languages(&self) -> impl Iterator<Item = &str> {
+        self.meta
+            .language
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+    }
+
+    /// The `_category:` machine tag (`wikipedia`, `stack_exchange`, …), as
+    /// kiwix reads it. `None` if the archive has none (older ZIMs).
+    pub fn category(&self) -> Option<&str> {
+        self.meta
+            .tags
+            .iter()
+            .find_map(|t| t.strip_prefix("_category:"))
     }
 
     /// Front-article list (cached after the first call). `None` for archives
@@ -117,6 +174,55 @@ impl Book {
             })
             .as_ref()
     }
+}
+
+/// Article / media totals from `M/Counter`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Counts {
+    articles: u64,
+    media: u64,
+}
+
+/// Parse `M/Counter` (`text/html=36;image/png=4;…`). A MIME type may itself
+/// contain `;` (`image/svg+xml; charset=utf-8; profile="…"=12`), so pieces are
+/// joined until one ends in `=<number>`; only then is a (type, count) pair
+/// complete. Unparseable text is ignored rather than failing the book.
+fn parse_counter(s: &str) -> Counts {
+    let mut c = Counts::default();
+    let mut pending = String::new();
+    for piece in s.split(';') {
+        if !pending.is_empty() {
+            pending.push(';');
+        }
+        pending.push_str(piece);
+        let Some((mime, n)) = pending.rsplit_once('=') else {
+            continue;
+        };
+        let Ok(n) = n.trim().parse::<u64>() else {
+            continue;
+        };
+        let mime = mime.trim();
+        if mime.starts_with("text/html") {
+            c.articles += n;
+        } else if ["image/", "video/", "audio/"].iter().any(|p| mime.starts_with(p)) {
+            c.media += n;
+        }
+        pending.clear();
+    }
+    c
+}
+
+/// 16 raw bytes → `8-4-4-4-12` lowercase hex, the form kiwix uses.
+fn format_uuid(b: [u8; 16]) -> String {
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 #[derive(Debug)]
@@ -154,6 +260,14 @@ impl Library {
         self.books
             .get(id)
             .or_else(|| self.aliases.get(id).and_then(|n| self.books.get(n)))
+            .cloned()
+    }
+
+    /// Find a book by its archive UUID (case-insensitive, hyphenated).
+    pub fn by_uuid(&self, uuid: &str) -> Option<Arc<Book>> {
+        self.books
+            .values()
+            .find(|b| b.uuid.eq_ignore_ascii_case(uuid))
             .cloned()
     }
 
@@ -281,6 +395,23 @@ fn build_aliases<'a>(names: impl Iterator<Item = &'a String>) -> HashMap<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counter_with_semicolons_in_mime() {
+        let c = parse_counter(
+            "application/javascript=29;image/png=1;image/svg+xml; charset=utf-8; \
+             profile=\"https://x/SVG/1.0/\"=7;text/html; charset=utf-8=5;text/html=36;video/webm=2;",
+        );
+        assert_eq!(c, Counts { articles: 41, media: 10 });
+        assert_eq!(parse_counter(""), Counts::default());
+        assert_eq!(parse_counter("garbage"), Counts::default());
+    }
+
+    #[test]
+    fn uuid_format() {
+        let b: [u8; 16] = std::array::from_fn(|i| i as u8 * 17);
+        assert_eq!(format_uuid(b), "00112233-4455-6677-8899-aabbccddeeff");
+    }
 
     #[test]
     fn classifies_zim_names() {

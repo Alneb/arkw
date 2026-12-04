@@ -51,7 +51,10 @@ pub fn router(state: AppState) -> Router {
         .route("/random", get(random))
         .route("/suggest", get(suggest))
         .route("/search", get(search))
-        .route("/search/searchdescription.xml", get(opensearch::description))
+        .route(
+            "/search/searchdescription.xml",
+            get(opensearch::description),
+        )
         .merge(catalog::router())
         .route("/_arkw/style.css", get(style_css))
         .route("/_arkw/illustration/{book}", get(illustration))
@@ -755,6 +758,39 @@ mod http_tests {
         app_with("fmhy.zim", BOOK)
     }
 
+    /// A router serving several fixtures as one library, for the multi-book
+    /// search merge and catalog filters. `None` if any fixture is absent.
+    fn app_many(books: &[(&str, &str)]) -> Option<Router> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        if books.iter().any(|(f, _)| !root.join(f).exists()) {
+            eprintln!("skipping: a fixture is absent");
+            return None;
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-libraries")
+            .join(format!("{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (fixture, book) in books {
+            let dst = dir.join(format!("{book}.zim"));
+            let src = root.join(fixture);
+            if std::fs::hard_link(&src, &dst).is_err() {
+                std::fs::copy(&src, &dst).unwrap();
+            }
+        }
+        let lib = library::scan(&dir, &Library::default());
+        assert_eq!(lib.len(), books.len());
+        Some(router(AppState {
+            lib: Arc::new(ArcSwap::from_pointee(lib)),
+        }))
+    }
+
+    /// The first `urn:uuid:…` in an OPDS feed body (36 hex-and-dash chars).
+    fn first_uuid(body: &[u8]) -> String {
+        let s = String::from_utf8_lossy(body);
+        let at = s.find("urn:uuid:").expect("a urn:uuid in the feed") + "urn:uuid:".len();
+        s[at..at + 36].to_owned()
+    }
+
     /// A router serving `fixtures/<fixture>` as book `<book>` (plus a `.part`
     /// decoy that must be ignored), or `None` if the fixture is absent.
     /// `docs/scripts/fetch-test-zims.sh` downloads the public ones.
@@ -967,5 +1003,239 @@ mod http_tests {
         .await;
         assert_eq!(st, StatusCode::OK);
         assert!(String::from_utf8_lossy(&body).contains("no full-text index"));
+    }
+
+    /// The OPDS catalog (v2 + v1 legacy) against a single book.
+    #[tokio::test]
+    async fn opds_catalog() {
+        let Some(app) = app() else { return };
+
+        // Navigation root lists the sub-feeds and the search description.
+        let (st, h, body) = get(&app, "/catalog/v2/root.xml", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(h[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("kind=navigation"));
+        let root = String::from_utf8_lossy(&body);
+        assert!(root.contains("OPDS Catalog Root"), "{root}");
+        assert!(root.contains("href=\"/catalog/v2/entries\""), "{root}");
+        assert!(root.contains("href=\"/catalog/v2/searchdescription.xml\""));
+
+        // Acquisition feed: one entry, OpenSearch paging counts, the book's
+        // uuid, an HTML link into the content, and the article count.
+        let (st, h, body) = get(&app, "/catalog/v2/entries", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(h[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("kind=acquisition"));
+        let feed = String::from_utf8_lossy(&body);
+        assert!(feed.contains("<totalResults>1</totalResults>"), "{feed}");
+        assert!(feed.contains("<title>fmhy.net</title>"), "{feed}");
+        assert!(
+            feed.contains(&format!("href=\"/content/{BOOK}\"")),
+            "{feed}"
+        );
+        assert!(feed.contains("<articleCount>36</articleCount>"), "{feed}");
+        assert!(feed.contains("urn:uuid:"), "{feed}");
+
+        // The same uuid resolves as a standalone entry document.
+        let uuid = first_uuid(&body);
+        let (st, h, body) = get(&app, &format!("/catalog/v2/entry/{uuid}"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(h[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("type=entry"));
+        let entry = String::from_utf8_lossy(&body);
+        assert!(entry.contains(&format!("urn:uuid:{uuid}")), "{entry}");
+        assert!(
+            entry.contains("xmlns=\"http://www.w3.org/2005/Atom\""),
+            "{entry}"
+        );
+        assert_eq!(
+            get(
+                &app,
+                "/catalog/v2/entry/00000000-0000-0000-0000-000000000000",
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+
+        // Partial entries carry only an alternate link, no summary/counts.
+        let (_, _, body) = get(&app, "/catalog/v2/partial_entries", None).await;
+        let partial = String::from_utf8_lossy(&body);
+        assert!(
+            partial.contains(&format!("href=\"/catalog/v2/entry/{uuid}\"")),
+            "{partial}"
+        );
+        assert!(!partial.contains("<articleCount>"), "{partial}");
+
+        // OpenSearch description advertises the entries template.
+        let (st, h, body) = get(&app, "/catalog/v2/searchdescription.xml", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(h[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("opensearchdescription"));
+        assert!(String::from_utf8_lossy(&body).contains("/catalog/v2/entries?q="));
+
+        // v1 (legacy kiwix) feeds share the acquisition shape.
+        let (st, _, body) = get(&app, "/catalog/root.xml", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains("<title>fmhy.net</title>"));
+        let (st, _, _) = get(&app, "/catalog/search?q=fmhy", None).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    /// Catalog facets, filters and illustration, against a book that has a
+    /// `_category:` tag and an illustration (climate).
+    #[tokio::test]
+    async fn opds_catalog_facets() {
+        let Some(app) = app_with("climate.zim", "climate") else {
+            return;
+        };
+
+        // The category facet names wikipedia and links to a filtered feed.
+        let (st, _, body) = get(&app, "/catalog/v2/categories", None).await;
+        assert_eq!(st, StatusCode::OK);
+        let cats = String::from_utf8_lossy(&body);
+        assert!(cats.contains("<title>wikipedia</title>"), "{cats}");
+        assert!(cats.contains("category=wikipedia"), "{cats}");
+
+        // The language facet names eng with a dc:language tag.
+        let (_, _, body) = get(&app, "/catalog/v2/languages", None).await;
+        let langs = String::from_utf8_lossy(&body);
+        assert!(langs.contains("<dc:language>eng</dc:language>"), "{langs}");
+
+        // Filtering by category keeps the book; an unknown one empties the feed.
+        let (_, _, body) = get(&app, "/catalog/v2/entries?category=wikipedia", None).await;
+        assert!(String::from_utf8_lossy(&body).contains("<totalResults>1</totalResults>"));
+        let (_, _, body) = get(&app, "/catalog/v2/entries?category=nope", None).await;
+        assert!(String::from_utf8_lossy(&body).contains("<totalResults>0</totalResults>"));
+
+        // The 48×48 illustration is a PNG; any other size is a 404.
+        let (_, _, body) = get(&app, "/catalog/v2/entries", None).await;
+        let uuid = first_uuid(&body);
+        let (st, h, png) = get(
+            &app,
+            &format!("/catalog/v2/illustration/{uuid}/?size=48"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "image/png");
+        assert_eq!(&png[..4], b"\x89PNG", "PNG magic");
+        assert_eq!(
+            get(
+                &app,
+                &format!("/catalog/v2/illustration/{uuid}/?size=96"),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    /// `/search?format=xml`: the OpenSearch RSS results document.
+    #[tokio::test]
+    async fn opensearch_rss_results() {
+        let Some(app) = app() else { return };
+
+        let (st, h, body) = get(
+            &app,
+            "/search?pattern=torrent&books.name=fmhy.net&format=xml&pageLength=3",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(h[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("application/rss+xml"));
+        let rss = String::from_utf8_lossy(&body);
+        assert!(rss.contains("<rss") && rss.contains("<channel>"), "{rss}");
+        assert!(rss.contains("opensearch:totalResults"), "{rss}");
+        // Responses are 1-based per OpenSearch (page 1 → startIndex 1).
+        assert!(
+            rss.contains("<opensearch:startIndex>1</opensearch:startIndex>"),
+            "{rss}"
+        );
+        assert!(rss.contains("<item>"), "{rss}");
+        // Snippet markers become escaped <b> tags, not raw control characters.
+        assert!(rss.contains("&lt;b&gt;"), "{rss}");
+        assert!(!rss.contains('\u{1}'), "raw markers leaked: {rss}");
+        assert!(rss.contains(&format!("/content/{BOOK}/")), "{rss}");
+
+        // The OpenSearch description for /search points back at it.
+        let (st, _, body) = get(&app, "/search/searchdescription.xml", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains("/search?pattern="));
+
+        // An unknown format is a 400, not a silent fallback.
+        assert_eq!(
+            get(&app, "/search?pattern=x&format=json", None).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    /// Multi-book selection and the relevance merge across two indexed books.
+    #[tokio::test]
+    async fn multi_book_search() {
+        let Some(app) = app_many(&[("fmhy.zim", "fmhy.net"), ("climate.zim", "climate")]) else {
+            return;
+        };
+
+        // Both books selected by name: hits from each are merged by percent
+        // and each hit is labelled with its book.
+        let (st, _, body) = get(
+            &app,
+            "/search?pattern=download&books.name=fmhy.net&books.name=climate&pageLength=20",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("/content/fmhy.net/"), "fmhy hits: {html}");
+        assert!(html.contains("/content/climate/"), "climate hits: {html}");
+
+        // The RSS form of the merged search is also valid and spans both books.
+        let (_, _, body) = get(
+            &app,
+            "/search?pattern=download&books.name=fmhy.net&books.name=climate&format=xml&pageLength=20",
+            None,
+        )
+        .await;
+        let rss = String::from_utf8_lossy(&body);
+        assert!(
+            rss.contains("/content/fmhy.net/") && rss.contains("/content/climate/"),
+            "{rss}"
+        );
+
+        // Selecting by uuid works, and an unknown id is a 404 (like kiwix).
+        // climate is the only book with the wikipedia category, so this isolates it.
+        let (_, _, body) = get(&app, "/catalog/v2/entries?category=wikipedia", None).await;
+        let uuid = first_uuid(&body);
+        let (st, _, _) = get(
+            &app,
+            &format!("/search?pattern=climate&books.id={uuid}"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            get(
+                &app,
+                "/search?pattern=x&books.id=00000000-0000-0000-0000-000000000000",
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
     }
 }

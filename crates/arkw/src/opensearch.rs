@@ -21,14 +21,21 @@ pub async fn description() -> impl IntoResponse {
     };
     x.open(
         "OpenSearchDescription",
-        &[("xmlns", OPENSEARCH_NS), ("xmlns:kiwix", "http://kiwix.org/opensearchextension/1.0")],
+        &[
+            ("xmlns", OPENSEARCH_NS),
+            ("xmlns:kiwix", "http://kiwix.org/opensearchextension/1.0"),
+        ],
     )
     .text("ShortName", &[], "arkw")
     .text("Description", &[], "Full-text search in the ZIM library")
     .text("InputEncoding", &[], "UTF-8")
     .empty(
         "Url",
-        &[("type", "text/html"), ("indexOffset", "0"), ("template", &tpl(""))],
+        &[
+            ("type", "text/html"),
+            ("indexOffset", "0"),
+            ("template", &tpl("")),
+        ],
     )
     .empty(
         "Url",
@@ -40,7 +47,10 @@ pub async fn description() -> impl IntoResponse {
     )
     .close();
     (
-        [(header::CONTENT_TYPE, "application/opensearchdescription+xml; charset=utf-8")],
+        [(
+            header::CONTENT_TYPE,
+            "application/opensearchdescription+xml; charset=utf-8",
+        )],
         x.finish(),
     )
 }
@@ -82,7 +92,11 @@ pub fn results(r: &SearchResults) -> String {
     .open("channel", &[])
     .text("title", &[], &format!("Search: {}", r.pattern))
     .text("link", &[], &format!("/search?{query}"))
-    .text("description", &[], &format!("Search result for {}", r.pattern))
+    .text(
+        "description",
+        &[],
+        &format!("Search result for {}", r.pattern),
+    )
     .text("opensearch:totalResults", &[], &total.to_string())
     .text("opensearch:startIndex", &[], &start1)
     .text("opensearch:itemsPerPage", &[], &page_len)
@@ -108,13 +122,17 @@ pub fn results(r: &SearchResults) -> String {
         x.text("arkw:error", &[("xmlns:arkw", "urn:arkw")], e);
     }
     for h in &r.hits {
-        x.open("item", &[])
-            .text("title", &[], &h.hit.title)
-            .text("link", &[], &content_url(&h.book.name, &h.hit.path));
+        x.open("item", &[]).text("title", &[], &h.hit.title).text(
+            "link",
+            &[],
+            &content_url(&h.book.name, &h.hit.path),
+        );
         if let Some(s) = &h.hit.snippet {
             x.text("description", &[], &snippet_markup(s));
         }
-        x.open("book", &[]).text("title", &[], h.book.title()).close();
+        x.open("book", &[])
+            .text("title", &[], h.book.title())
+            .close();
         if let Some(n) = h.hit.word_count {
             x.text("wordCount", &[], &n.to_string());
         }

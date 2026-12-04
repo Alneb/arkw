@@ -54,7 +54,10 @@ pub fn router() -> Router<AppState> {
         .route("/catalog/v2/languages", get(languages))
         .route("/catalog/v2/illustration/{uuid}", get(illustration))
         .route("/catalog/v2/illustration/{uuid}/", get(illustration))
-        .route("/catalog/v2/searchdescription.xml", get(search_description_v2))
+        .route(
+            "/catalog/v2/searchdescription.xml",
+            get(search_description_v2),
+        )
         .route("/catalog/root.xml", get(v1_root))
         .route("/catalog/search", get(v1_search))
         .route("/catalog/searchdescription.xml", get(search_description_v1))
@@ -71,7 +74,10 @@ enum EntryKind {
 
 fn atom(content_type: &'static str, body: String) -> Response {
     (
-        [(header::CONTENT_TYPE, format!("{content_type};charset=utf-8"))],
+        [(
+            header::CONTENT_TYPE,
+            format!("{content_type};charset=utf-8"),
+        )],
         body,
     )
         .into_response()
@@ -99,8 +105,14 @@ fn feed_head(x: &mut Xml, id: &str, self_href: &str, self_type: &str, title: &st
         ],
     )
     .text("id", &[], id)
-    .empty("link", &[("rel", "self"), ("href", self_href), ("type", self_type)])
-    .empty("link", &[("rel", "start"), ("href", ROOT), ("type", NAVIGATION)])
+    .empty(
+        "link",
+        &[("rel", "self"), ("href", self_href), ("type", self_type)],
+    )
+    .empty(
+        "link",
+        &[("rel", "start"), ("href", ROOT), ("type", NAVIGATION)],
+    )
     .text("title", &[], title)
     .text("updated", &[], &xml::now());
 }
@@ -136,14 +148,20 @@ fn write_entry(x: &mut Xml, b: &Book, kind: EntryKind) {
             "link",
             &[
                 ("rel", "http://opds-spec.org/image/thumbnail"),
-                ("href", &format!("/catalog/v2/illustration/{}/?size=48", b.uuid)),
+                (
+                    "href",
+                    &format!("/catalog/v2/illustration/{}/?size=48", b.uuid),
+                ),
                 ("type", "image/png;width=48;height=48;scale=1"),
             ],
         );
     }
     x.empty(
         "link",
-        &[("type", "text/html"), ("href", &format!("/content/{}", b.name))],
+        &[
+            ("type", "text/html"),
+            ("href", &format!("/content/{}", b.name)),
+        ],
     )
     .open("author", &[])
     .text("name", &[], m.creator.as_deref().unwrap_or(""))
@@ -204,7 +222,13 @@ async fn entries(State(s): State<AppState>, RawQuery(q): RawQuery) -> AppResult<
 
 async fn partial_entries(State(s): State<AppState>, RawQuery(q): RawQuery) -> AppResult<Response> {
     let p = Params::parse(q.as_deref());
-    acquisition_feed(&s, &p, "/catalog/v2/partial_entries", EntryKind::Partial, true)
+    acquisition_feed(
+        &s,
+        &p,
+        "/catalog/v2/partial_entries",
+        EntryKind::Partial,
+        true,
+    )
 }
 
 async fn v1_search(State(s): State<AppState>, RawQuery(q): RawQuery) -> AppResult<Response> {
@@ -214,7 +238,13 @@ async fn v1_search(State(s): State<AppState>, RawQuery(q): RawQuery) -> AppResul
 
 /// v1 root: every book, unpaged (what old kiwix clients expect).
 async fn v1_root(State(s): State<AppState>) -> AppResult<Response> {
-    acquisition_feed(&s, &Params::default(), "/catalog/root.xml", EntryKind::Full, false)
+    acquisition_feed(
+        &s,
+        &Params::default(),
+        "/catalog/root.xml",
+        EntryKind::Full,
+        false,
+    )
 }
 
 fn book_by_uuid(state: &AppState, uuid: &str) -> AppResult<Arc<Book>> {
@@ -247,7 +277,13 @@ async fn entry(State(s): State<AppState>, Path(uuid): Path<String>) -> AppResult
 
 async fn root() -> Response {
     let mut x = Xml::new();
-    feed_head(&mut x, "urn:arkw:catalog:root", ROOT, NAVIGATION, "OPDS Catalog Root");
+    feed_head(
+        &mut x,
+        "urn:arkw:catalog:root",
+        ROOT,
+        NAVIGATION,
+        "OPDS Catalog Root",
+    );
     x.empty(
         "link",
         &[
@@ -258,7 +294,13 @@ async fn root() -> Response {
     );
     let now = xml::now();
     for (id, title, href, ty, what) in [
-        ("entries", "All entries", "/catalog/v2/entries", ACQUISITION, "All entries from this catalog."),
+        (
+            "entries",
+            "All entries",
+            "/catalog/v2/entries",
+            ACQUISITION,
+            "All entries from this catalog.",
+        ),
         (
             "partial_entries",
             "All entries (partial)",
@@ -266,12 +308,27 @@ async fn root() -> Response {
             ACQUISITION,
             "All entries from this catalog in partial format.",
         ),
-        ("categories", "List of categories", "/catalog/v2/categories", NAVIGATION, "List of all categories in this catalog."),
-        ("languages", "List of languages", "/catalog/v2/languages", NAVIGATION, "List of all languages in this catalog."),
+        (
+            "categories",
+            "List of categories",
+            "/catalog/v2/categories",
+            NAVIGATION,
+            "List of all categories in this catalog.",
+        ),
+        (
+            "languages",
+            "List of languages",
+            "/catalog/v2/languages",
+            NAVIGATION,
+            "List of all languages in this catalog.",
+        ),
     ] {
         x.open("entry", &[])
             .text("title", &[], title)
-            .empty("link", &[("rel", "subsection"), ("href", href), ("type", ty)])
+            .empty(
+                "link",
+                &[("rel", "subsection"), ("href", href), ("type", ty)],
+            )
             .text("updated", &[], &now)
             .text("id", &[], &format!("urn:arkw:catalog:{id}"))
             .text("content", &[("type", "text")], what)
@@ -296,10 +353,19 @@ fn facet_feed(state: &AppState, key: &str, self_path: &str, title: &str) -> Resp
         }
     }
     let mut x = Xml::new();
-    feed_head(&mut x, &format!("urn:arkw:catalog:{key}"), self_path, NAVIGATION, title);
+    feed_head(
+        &mut x,
+        &format!("urn:arkw:catalog:{key}"),
+        self_path,
+        NAVIGATION,
+        title,
+    );
     let now = xml::now();
     for (v, n) in counts {
-        let href = format!("/catalog/v2/entries?{key}={}", form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>());
+        let href = format!(
+            "/catalog/v2/entries?{key}={}",
+            form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>()
+        );
         x.open("entry", &[]).text("title", &[], &v);
         if key == "lang" {
             x.text("dc:language", &[], &v);
@@ -307,7 +373,12 @@ fn facet_feed(state: &AppState, key: &str, self_path: &str, title: &str) -> Resp
         x.text("thr:count", &[], &n.to_string())
             .empty(
                 "link",
-                &[("rel", "subsection"), ("href", &href), ("type", ACQUISITION), ("thr:count", &n.to_string())],
+                &[
+                    ("rel", "subsection"),
+                    ("href", &href),
+                    ("type", ACQUISITION),
+                    ("thr:count", &n.to_string()),
+                ],
             )
             .text("updated", &[], &now)
             .text("id", &[], &format!("urn:arkw:catalog:{key}:{v}"))
@@ -323,7 +394,12 @@ fn facet_feed(state: &AppState, key: &str, self_path: &str, title: &str) -> Resp
 }
 
 async fn categories(State(s): State<AppState>) -> Response {
-    facet_feed(&s, "category", "/catalog/v2/categories", "List of categories")
+    facet_feed(
+        &s,
+        "category",
+        "/catalog/v2/categories",
+        "List of categories",
+    )
 }
 
 async fn languages(State(s): State<AppState>) -> Response {
@@ -339,7 +415,9 @@ async fn illustration(
 ) -> AppResult<Response> {
     let p = Params::parse(q.as_deref());
     if p.num::<u32>("size")?.is_some_and(|n| n != 48) {
-        return Err(AppError::NotFound("Only the 48×48 illustration is available.".into()));
+        return Err(AppError::NotFound(
+            "Only the 48×48 illustration is available.".into(),
+        ));
     }
     let b = book_by_uuid(&s, &uuid)?;
     let png = b
@@ -382,7 +460,10 @@ fn search_description(feed: &str) -> Response {
     )
     .close();
     (
-        [(header::CONTENT_TYPE, "application/opensearchdescription+xml; charset=utf-8")],
+        [(
+            header::CONTENT_TYPE,
+            "application/opensearchdescription+xml; charset=utf-8",
+        )],
         x.finish(),
     )
         .into_response()

@@ -204,7 +204,10 @@ fn parse_counter(s: &str) -> Counts {
         let mime = mime.trim();
         if mime.starts_with("text/html") {
             c.articles += n;
-        } else if ["image/", "video/", "audio/"].iter().any(|p| mime.starts_with(p)) {
+        } else if ["image/", "video/", "audio/"]
+            .iter()
+            .any(|p| mime.starts_with(p))
+        {
             c.media += n;
         }
         pending.clear();
@@ -402,7 +405,13 @@ mod tests {
             "application/javascript=29;image/png=1;image/svg+xml; charset=utf-8; \
              profile=\"https://x/SVG/1.0/\"=7;text/html; charset=utf-8=5;text/html=36;video/webm=2;",
         );
-        assert_eq!(c, Counts { articles: 41, media: 10 });
+        assert_eq!(
+            c,
+            Counts {
+                articles: 41,
+                media: 10
+            }
+        );
         assert_eq!(parse_counter(""), Counts::default());
         assert_eq!(parse_counter("garbage"), Counts::default());
     }

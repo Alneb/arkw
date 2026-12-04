@@ -58,15 +58,19 @@ impl Params {
     pub fn num<T: FromStr>(&self, key: &str) -> Result<Option<T>, AppError> {
         self.get(key)
             .map(|v| {
-                v.parse()
-                    .map_err(|_| AppError::BadRequest(format!("“{key}” must be a number, got “{v}”.")))
+                v.parse().map_err(|_| {
+                    AppError::BadRequest(format!("“{key}” must be a number, got “{v}”."))
+                })
             })
             .transpose()
     }
 
     /// The pairs whose key starts with `prefix` (to carry a book selection
     /// into pager links).
-    pub fn with_prefix<'a>(&'a self, prefixes: &'a [&str]) -> impl Iterator<Item = (&'a str, &'a str)> {
+    pub fn with_prefix<'a>(
+        &'a self,
+        prefixes: &'a [&str],
+    ) -> impl Iterator<Item = (&'a str, &'a str)> {
         self.0
             .iter()
             .filter(move |(k, _)| prefixes.iter().any(|p| k.starts_with(p)))
@@ -160,7 +164,9 @@ impl BookFilter {
             return false;
         }
         if !self.categories.is_empty()
-            && !b.category().is_some_and(|c| self.categories.iter().any(|x| x == c))
+            && !b
+                .category()
+                .is_some_and(|c| self.categories.iter().any(|x| x == c))
         {
             return false;
         }

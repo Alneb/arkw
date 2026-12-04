@@ -91,6 +91,15 @@ section.hero {
   text-align: center; padding: var(--s-12) var(--s-4) var(--s-8);
   max-width: var(--measure-prose); margin: 0 auto;
 }
+.hero-brand {
+  display: inline-flex; align-items: center; justify-content: center; gap: .45em;
+  font-family: var(--serif); font-weight: 600; font-size: var(--t-2xl);
+  color: var(--fg); margin: 0 0 var(--s-1); line-height: 1;
+}
+.hero-brand::before {
+  content: ""; width: .5em; height: .5em; border-radius: 2px;
+  background: var(--accent); transform: rotate(45deg);
+}
 .hero-sub { color: var(--muted); font-size: var(--t-sm); margin: 0 0 var(--s-3); letter-spacing: .02em; }
 form.hero-search { display: flex; gap: var(--s-2); }
 form.hero-search input {

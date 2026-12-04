@@ -57,6 +57,8 @@ pub fn router(state: AppState) -> Router {
         )
         .merge(catalog::router())
         .route("/_arkw/style.css", get(style_css))
+        .route("/_arkw/favicon.svg", get(favicon))
+        .route("/favicon.ico", get(favicon))
         .route("/_arkw/illustration/{book}", get(illustration))
         .fallback(|| async { AppError::NotFound("No such page.".into()) })
         .with_state(state)
@@ -682,6 +684,18 @@ fn run_search(res: &mut SearchResults, books: Vec<Arc<Book>>) {
     }
 }
 
+/// The keystone favicon, as SVG, for both `/_arkw/favicon.svg` and the
+/// browser's default `/favicon.ico` probe.
+async fn favicon() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        views::FAVICON_SVG,
+    )
+}
+
 async fn style_css() -> impl IntoResponse {
     (
         [
@@ -982,6 +996,12 @@ mod http_tests {
         assert_eq!(st, StatusCode::OK);
         assert!(String::from_utf8_lossy(&body).contains(&format!("/content/{BOOK}")));
         assert_eq!(get(&app, "/healthz", None).await.2, b"ok books=1\n");
+
+        // Favicon (SVG) is served for both the explicit link and the default probe.
+        let (st, h, body) = get(&app, "/favicon.ico", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "image/svg+xml");
+        assert!(String::from_utf8_lossy(&body).starts_with("<svg"));
     }
 
     /// Public openzim fixture (fetch-test-zims.sh): a modern Wikipedia ZIM

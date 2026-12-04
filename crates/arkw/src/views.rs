@@ -13,6 +13,13 @@ use crate::routes::{content_url, SearchResults};
 
 pub const STYLE_CSS: &str = include_str!("style.css");
 
+/// The favicon: arkw's keystone mark (a teal diamond on a warm-paper tile),
+/// drawn as a scalable SVG so it needs no raster assets.
+pub const FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\">\
+<rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#faf7f1\"/>\
+<rect x=\"10\" y=\"10\" width=\"12\" height=\"12\" rx=\"2\" fill=\"#1f6f6b\" transform=\"rotate(45 16 16)\"/>\
+</svg>";
+
 /// Bumped whenever the in-book bar's markup/style changes, so the salted ETag
 /// (see `routes::content`) invalidates pages cached with an older bar.
 pub const BOOK_BAR_VERSION: u32 = 2;
@@ -86,6 +93,8 @@ fn page(title: &str, header_search: bool, body: Markup) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " · arkw" }
                 link rel="stylesheet" href="/_arkw/style.css";
+                link rel="icon" type="image/svg+xml" href="/_arkw/favicon.svg";
+                meta name="theme-color" content="#1f6f6b";
                 // Browsers offer "add search engine" from this.
                 link rel="search" type="application/opensearchdescription+xml" title="arkw" href="/search/searchdescription.xml";
             }
@@ -123,6 +132,7 @@ pub fn home(lib: &Library) -> Markup {
         false,
         html! {
             section.hero {
+                p.hero-brand { "arkw" }
                 p.hero-sub { "Offline library · " (n) " " (books) }
                 form.hero-search action="/search" method="get" {
                     input type="search" name="pattern"

@@ -149,6 +149,13 @@ Books without an illustration get their initial on a plain grey tile.
   - **Loop guard:** a top-level load whose Referer is a `/content/` page is
     NOT redirected — a page that navigates the whole window (fmhy does) would
     otherwise reload the viewer forever. Such a page shows without the bar.
+  - The frame is `sandbox`ed **only to withhold scripted top navigation**:
+    fmhy.net ships a frame-buster (`window.self!==window.top&&(window.top.
+    location=window.location.href)`) that ejected the page from the viewer
+    (the user: "the bar disappears only on fmhy"). Everything else stays
+    allowed (same-origin scripts, forms, popups, downloads, modals), and
+    `allow-top-navigation-by-user-activation` keeps real `target=_top` clicks
+    working. The Referer loop guard remains as a second line of defence.
   - A tiny progressive script mirrors the frame's URL into the address bar as
     `/viewer/…` (reload/bookmark work), takes the page title, and updates the
     theme switch's return link.

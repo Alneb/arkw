@@ -164,7 +164,15 @@ pub fn viewer(book: &Book, src: &str) -> Markup {
                     a.random href=(format!("/random?content={}", enc(&book.name))) target="book" rel="nofollow" { "Random" }
                     (theme_switch(&ctx))
                 }
-                iframe #book name="book" src=(src) title=(title) {}
+                // Sandboxed only to withhold *scripted* top-level navigation:
+                // some sites ship a frame-buster (fmhy.net:
+                // `window.top.location=…`) that would eject the page from the
+                // viewer. Real clicks on `target=_top` links still work
+                // (`…-by-user-activation`); everything else a page normally
+                // does stays allowed (same-origin scripts, forms, popups,
+                // downloads, dialogs).
+                iframe #book name="book" src=(src) title=(title)
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-top-navigation-by-user-activation" {}
                 script { (PreEscaped(VIEWER_JS)) }
             }
         }

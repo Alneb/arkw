@@ -1093,6 +1093,13 @@ mod http_tests {
             get(&app, "/viewer/nope", None).await.0,
             StatusCode::NOT_FOUND
         );
+        // The frame may not script a top-level navigation (frame-busters,
+        // e.g. fmhy.net's), but user clicks on target=_top links still work.
+        assert!(v.contains("sandbox=\"") && v.contains("allow-top-navigation-by-user-activation"));
+        assert!(
+            !v.contains("allow-top-navigation "),
+            "no scripted top navigation"
+        );
 
         let (st, _, js) = get(
             &app,

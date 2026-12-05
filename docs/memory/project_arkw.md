@@ -84,3 +84,20 @@ hosts and local-sandbox notes live in the gitignored `private.md`
 - Session logs (`docs/memory/sessions/`) are gitignored by the user's choice.
 
 _Updated in [session-002](sessions/session-002-2026-12-04.md) — 2026-12-04._
+
+## Learned in session 004 (2026-12-05)
+
+- `fixtures/fmhy.zim` is the OLD **wget-2-zim** capture (Jan 2026): VitePress
+  per-page chunks missing, so in-page clicks hit "not found". It is NOT a fair
+  test of arkw. The real downloader (emserv-config `emserv-zim`, zimit 3.1.3 +
+  autoclick, since 2026-09-29) makes working ZIMs, e.g. the server's
+  `/media/hdd1/webarchive/fmhy_2026-11.zim` (warc2zim, wombat replay). The
+  user confirmed links work with that one in arkw.
+- Books open in the **viewer** (`/viewer/…`: bar + sandboxed iframe), never
+  with UI injected into the page (only the theme style is). See docs/UI.md.
+- The look went through 4 passes; "too AIy" (gradients/glow/pills) and the
+  teal/serif/keystone identity are both rejected. Current = plain catalogue.
+- Real-click testing: drive headless chromium over CDP with python
+  `websocket-client` (no Playwright on the laptop).
+
+_Updated in [session-004](sessions/session-004-2026-12-05.md) — 2026-12-05._

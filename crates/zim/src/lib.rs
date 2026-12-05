@@ -287,7 +287,7 @@ impl Archive {
         if index >= self.header.entry_count {
             return Err(Error::OutOfRange(index));
         }
-        let ptr_pos = self.header.url_ptr_pos as usize + index as usize * 8;
+        let ptr_pos = off(self.header.url_ptr_pos as usize, index as usize * 8)?;
         let off = self.read_u64(ptr_pos)? as usize;
         self.parse_dirent(index, off)
     }
@@ -297,7 +297,7 @@ impl Archive {
         if n >= self.header.entry_count {
             return Err(Error::OutOfRange(n));
         }
-        let ptr_pos = self.header.title_ptr_pos as usize + n as usize * 4;
+        let ptr_pos = off(self.header.title_ptr_pos as usize, n as usize * 4)?;
         let url_index = self.read_u32(ptr_pos)?;
         self.entry_by_url_index(url_index)
     }
@@ -360,37 +360,43 @@ impl Archive {
             return Ok(None); // compressed: no in-place access
         }
         // Blob offsets live immediately after the 1-byte cluster header.
-        let body = cl_off + 1;
+        let body = off(cl_off, 1)?;
         let (o0, o1) = self.blob_bounds(body, blob, extended)?;
+        let (start, end) = (off(body, o0)?, off(body, o1)?);
+        if start > end || end > self.mmap.len() {
+            return Err(Error::Malformed("blob bounds outside the file"));
+        }
         Ok(Some(DirectAccess {
-            offset: (body + o0) as u64,
-            len: (o1 - o0) as u64,
+            offset: start as u64,
+            len: (end - start) as u64,
         }))
     }
 
     // ── internals ──────────────────────────────────────────────────────────
 
-    fn parse_dirent(&self, index: u32, off: usize) -> Result<Entry> {
+    fn parse_dirent(&self, index: u32, at: usize) -> Result<Entry> {
         let b = &self.mmap;
-        let mime = u16le_checked(b, off)?;
-        let param_len = *b.get(off + 2).ok_or(Error::Malformed("dirent trunc"))? as usize;
-        let namespace = *b.get(off + 3).ok_or(Error::Malformed("dirent trunc"))?;
+        // Every field offset is checked: `at` comes from the file.
+        let f = |n: usize| off(at, n);
+        let mime = u16le_checked(b, at)?;
+        let param_len = *b.get(f(2)?).ok_or(Error::Malformed("dirent trunc"))? as usize;
+        let namespace = *b.get(f(3)?).ok_or(Error::Malformed("dirent trunc"))?;
         // off+4..8: revision (unused). Then the variant-specific u32, and
         // `after` is the byte offset where the url string begins.
         let (kind, after) =
             if mime == MIME_REDIRECT || mime == MIME_LINKTARGET || mime == MIME_DELETED {
-                let target = u32le_checked(b, off + 8)?;
-                (EntryKind::Redirect { target }, off + 12)
+                let target = u32le_checked(b, f(8)?)?;
+                (EntryKind::Redirect { target }, f(12)?)
             } else {
-                let cluster = u32le_checked(b, off + 8)?;
-                let blob = u32le_checked(b, off + 12)?;
+                let cluster = u32le_checked(b, f(8)?)?;
+                let blob = u32le_checked(b, f(12)?)?;
                 (
                     EntryKind::Content {
                         mime,
                         cluster,
                         blob,
                     },
-                    off + 16,
+                    f(16)?,
                 )
             };
         let (path, rest) = cstr(b, after)?;
@@ -414,7 +420,7 @@ impl Archive {
         if cluster >= self.header.cluster_count {
             return Err(Error::OutOfRange(cluster));
         }
-        let ptr = self.header.cluster_ptr_pos as usize + cluster as usize * 8;
+        let ptr = off(self.header.cluster_ptr_pos as usize, cluster as usize * 8)?;
         Ok(self.read_u64(ptr)? as usize)
     }
 
@@ -426,19 +432,23 @@ impl Archive {
     fn blob_bounds(&self, body: usize, blob: u32, extended: bool) -> Result<(usize, usize)> {
         let step = if extended { 8 } else { 4 };
         let read = |i: u32| -> Result<usize> {
-            let at = body + i as usize * step;
+            let at = off(body, i as usize * step)?;
             Ok(if extended {
                 self.read_u64(at)? as usize
             } else {
                 self.read_u32(at)? as usize
             })
         };
-        let first = read(0)?;
-        let count = first / step - 1;
+        // The first offset is the table's own size; 0 (or < step) would
+        // underflow the count — malformed, not a panic.
+        let count = (read(0)? / step)
+            .checked_sub(1)
+            .ok_or(Error::Malformed("empty blob table"))?;
         if blob as usize >= count {
             return Err(Error::OutOfRange(blob));
         }
-        Ok((read(blob)?, read(blob + 1)?))
+        let next = blob.checked_add(1).ok_or(Error::OutOfRange(blob))?;
+        Ok((read(blob)?, read(next)?))
     }
 
     fn cluster_blob(&self, cluster: u32, blob: u32) -> Result<Vec<u8>> {
@@ -449,17 +459,17 @@ impl Archive {
             .ok_or(Error::Malformed("cluster EOF"))?;
         let comp = info & 0x0F;
         let extended = info & 0x10 != 0;
-        let body = cl_off + 1;
+        let body = off(cl_off, 1)?;
 
         if comp == 0 || comp == 1 {
             let (o0, o1) = self.blob_bounds(body, blob, extended)?;
-            return Ok(self.mmap[body + o0..body + o1].to_vec());
+            return Ok(slice(&self.mmap, off(body, o0)?, off(body, o1)?)?.to_vec());
         }
 
         // Compressed cluster: decompress the whole body once (cached), then slice.
         let data = self.decompressed_cluster(cluster, cl_off, comp)?;
         let (o0, o1) = bounds_in(&data, blob, extended)?;
-        Ok(data[o0..o1].to_vec())
+        Ok(slice(&data, o0, o1)?.to_vec())
     }
 
     fn decompressed_cluster(
@@ -475,7 +485,7 @@ impl Archive {
         let end = self.next_cluster_start(cluster)?;
         // Checked: in a truncated or malformed file the next cluster can start
         // past EOF or before this one (found by fuzzing: a panic, not an error).
-        let src = self.mmap.get(cl_off + 1..end).ok_or(Error::Malformed(
+        let src = self.mmap.get(off(cl_off, 1)?..end).ok_or(Error::Malformed(
             "cluster extends past the file or overlaps the next",
         ))?;
         let out = match comp {
@@ -507,7 +517,7 @@ impl Archive {
         u32le_checked(&self.mmap, at)
     }
     fn read_u64(&self, at: usize) -> Result<u64> {
-        if at + 8 > self.mmap.len() {
+        if !fits(&self.mmap, at, 8) {
             return Err(Error::Malformed("u64 past EOF"));
         }
         Ok(u64le(&self.mmap, at))
@@ -519,7 +529,7 @@ fn bounds_in(data: &[u8], blob: u32, extended: bool) -> Result<(usize, usize)> {
     let step = if extended { 8 } else { 4 };
     let read = |i: u32| -> Result<usize> {
         let at = i as usize * step;
-        if at + step > data.len() {
+        if !fits(data, at, step) {
             return Err(Error::Malformed("blob offset past cluster"));
         }
         Ok(if extended {
@@ -528,11 +538,14 @@ fn bounds_in(data: &[u8], blob: u32, extended: bool) -> Result<(usize, usize)> {
             u32le(data, at) as usize
         })
     };
-    let count = read(0)? / step - 1;
+    let count = (read(0)? / step)
+        .checked_sub(1)
+        .ok_or(Error::Malformed("empty blob table"))?;
     if blob as usize >= count {
         return Err(Error::OutOfRange(blob));
     }
-    Ok((read(blob)?, read(blob + 1)?))
+    let next = blob.checked_add(1).ok_or(Error::OutOfRange(blob))?;
+    Ok((read(blob)?, read(next)?))
 }
 
 fn parse_mime_list(b: &[u8], mut at: usize) -> Result<Vec<String>> {
@@ -566,14 +579,32 @@ fn cstr(b: &[u8], at: usize) -> Result<(String, usize)> {
     ))
 }
 
+/// `a + b` for file-derived offsets: an error, never a wrap or a panic.
+fn off(a: usize, b: usize) -> Result<usize> {
+    a.checked_add(b).ok_or(Error::Malformed("offset overflow"))
+}
+
+/// `data[o0..o1]`, checked: a crafted blob table may have `o0 > o1` or point
+/// past the data — an error, never a panic.
+fn slice(data: &[u8], o0: usize, o1: usize) -> Result<&[u8]> {
+    data.get(o0..o1)
+        .ok_or(Error::Malformed("blob bounds outside the cluster"))
+}
+
+/// `at..at+n` lies inside `b`. `checked_add`: offsets come from the file, and
+/// a crafted one near usize::MAX must not wrap past the check (fuzz-found).
+fn fits(b: &[u8], at: usize, n: usize) -> bool {
+    at.checked_add(n).is_some_and(|end| end <= b.len())
+}
+
 fn u16le_checked(b: &[u8], at: usize) -> Result<u16> {
-    if at + 2 > b.len() {
+    if !fits(b, at, 2) {
         return Err(Error::Malformed("u16 past EOF"));
     }
     Ok(u16le(b, at))
 }
 fn u32le_checked(b: &[u8], at: usize) -> Result<u32> {
-    if at + 4 > b.len() {
+    if !fits(b, at, 4) {
         return Err(Error::Malformed("u32 past EOF"));
     }
     Ok(u32le(b, at))

@@ -147,6 +147,29 @@ img.cover { object-fit: contain; }
   text-align: right;
 }
 
+/* ── home: gallery view — the same cards as tiles in a responsive grid ───── */
+ul.books.gallery {
+  display: grid; gap: var(--s-3);
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+}
+ul.books.gallery > li { border-bottom: 0; }
+ul.books.gallery a.book {
+  grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center;
+  gap: var(--s-2); height: 100%; padding: var(--s-4) var(--s-3);
+  border: 1px solid var(--line); border-radius: var(--r);
+}
+ul.books.gallery .cover { width: 56px; height: 56px; }
+ul.books.gallery .info { align-items: center; }
+/* Clamp the description so tiles stay even; facts wrap to a centred row. */
+ul.books.gallery .desc {
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden;
+}
+ul.books.gallery .facts {
+  flex-direction: row; flex-wrap: wrap; justify-content: center;
+  align-items: baseline; gap: 0 var(--s-2); text-align: center; white-space: normal;
+}
+
 /* ── search results ─────────────────────────────────────────────────────── */
 header.results-head { margin: var(--s-2) 0 var(--s-6); padding-bottom: var(--s-2); border-bottom: 1px solid var(--line); }
 .scope { color: var(--fg); font-weight: 600; }

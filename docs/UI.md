@@ -123,9 +123,19 @@ Books without an illustration get their initial on a plain grey tile.
      under it one muted line: books · articles (exact) · total size;
   2. **filters** (reading-room): category and language chips with counts,
      plain links `/?category=&lang=` (combinable; `category=other` = untagged
-     books). Shown only when there is more than one value to choose from;
+     books *and* books tagged `_category:other`, merged into one bucket so the
+     shelf never splits into two identical "Other" headings). The category /
+     language rows show only when there is more than one value; a **View**
+     row (List · Gallery, `/?view=gallery`) is always present;
   3. **shelves**: grouped by category (heading links to that filter), or one
-     flat grid when a category is selected.
+     flat grid when a category is selected. Shelf / chip order is the wiki
+     family first (Wikipedia leading: wikipedia, wikisource, wikibooks,
+     wikiquote, wikivoyage, wikinews, wikispecies, wiktionary), then the rest
+     alphabetically, then "Other" last — see `CatKey::rank`.
+  - **View:** *List* (the default) is the catalogue rows below; *Gallery*
+    (`view=gallery`) lays the same cards out as tiles in a responsive grid
+    (larger icon, centred title, clamped description). The choice rides along
+    with the category/language filters in every link.
 - **Book row:** 40px illustration (or initial on a grey tile) · title (link
   blue) + description · facts stacked right-aligned (articles · language ·
   date · size; wrap under the title on phones). Whole row is one link to
@@ -173,4 +183,4 @@ by category ("Components" above). The per-book landing page that was once
 planned is covered by the viewer: the book's own main page, under arkw's bar.
 
 
-_Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05 (1.0 cleanup)._
+_Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05 (gallery view, merged Other bucket, Wikipedia-first shelf order)._

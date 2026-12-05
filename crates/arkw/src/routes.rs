@@ -325,11 +325,13 @@ fn main_page_url(book: &Book) -> AppResult<String> {
 
 // ── handlers ───────────────────────────────────────────────────────────────
 
-/// `/?category=&lang=` — the home page's shelf filters (both optional).
+/// `/?category=&lang=&view=` — the home page's shelf filters (both optional)
+/// and the layout (`list`, the default, or `gallery`).
 #[derive(Deserialize, Default)]
 pub struct HomeQuery {
     pub category: Option<String>,
     pub lang: Option<String>,
+    pub view: Option<String>,
 }
 
 async fn home(State(state): State<AppState>, Query(q): Query<HomeQuery>) -> impl IntoResponse {

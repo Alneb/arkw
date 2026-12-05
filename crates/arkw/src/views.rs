@@ -235,8 +235,10 @@ fn page(title: &str, header_search: bool, body: Markup) -> Markup {
 }
 
 /// A shelf-filter value. `Other` is the bucket for books without the
-/// `_category:` tag; it is addressable (`?category=other`) like a category.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// `_category:` tag — and also for books tagged `_category:other`, so the two
+/// never split into separate shelves that share the label and `?category=other`
+/// link. It is addressable (`?category=other`) like a category.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CatKey<'a> {
     Named(&'a str),
     Other,
@@ -244,10 +246,10 @@ enum CatKey<'a> {
 
 impl<'a> CatKey<'a> {
     fn of(b: &'a Book) -> Self {
-        b.category().map_or(CatKey::Other, CatKey::Named)
+        Self::parse(b.category().unwrap_or("other"))
     }
     fn parse(s: &'a str) -> Self {
-        if s == "other" {
+        if s.eq_ignore_ascii_case("other") {
             CatKey::Other
         } else {
             CatKey::Named(s)
@@ -265,6 +267,40 @@ impl<'a> CatKey<'a> {
             CatKey::Other => "Other".into(),
         }
     }
+    /// Shelf / chip order: the wiki family first (Wikipedia leading), then the
+    /// other named collections alphabetically, then the `Other` catch-all last.
+    /// `rank()` is a total order consistent with `Eq` (equal keys rank equal),
+    /// so it is safe to drive both `Ord` and the grouping `BTreeMap`.
+    fn rank(self) -> (u8, &'a str) {
+        match self {
+            CatKey::Named(c) => {
+                let p = match c {
+                    "wikipedia" => 0,
+                    "wikisource" => 1,
+                    "wikibooks" => 2,
+                    "wikiquote" => 3,
+                    "wikivoyage" => 4,
+                    "wikinews" => 5,
+                    "wikispecies" => 6,
+                    "wiktionary" => 7,
+                    _ => 50,
+                };
+                (p, c)
+            }
+            CatKey::Other => (u8::MAX, ""),
+        }
+    }
+}
+
+impl Ord for CatKey<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank().cmp(&other.rank())
+    }
+}
+impl PartialOrd for CatKey<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// The library front door, in the order the user chose: **search first**,
@@ -280,6 +316,8 @@ pub fn home(lib: &Library, q: &HomeQuery) -> Markup {
         .filter(|c| !c.is_empty())
         .map(CatKey::parse);
     let lang = q.lang.as_deref().filter(|l| !l.is_empty());
+    let gallery = q.view.as_deref() == Some("gallery");
+    let view = gallery.then_some("gallery");
 
     // Facets are counted over the whole library, so every chip stays visible
     // (and shows its total) whatever is selected.
@@ -314,46 +352,49 @@ pub fn home(lib: &Library, q: &HomeQuery) -> Markup {
             @if n == 0 {
                 p.empty { "No ZIM archives found yet. New files in the library folder appear here automatically." }
             } @else {
-                @if cat_counts.len() > 1 || lang_counts.len() > 1 {
-                    nav.filters aria-label="Filter the library" {
-                        @if cat_counts.len() > 1 {
-                            div.chips {
-                                span.chips-label { "Category" }
-                                a.chip href=(home_href(None, lang)) aria-current=[cat.is_none().then_some("true")] { "All" }
-                                @for (c, k) in &cat_counts {
-                                    a.chip href=(home_href(Some(c.token()), lang))
-                                        aria-current=[(cat == Some(*c)).then_some("true")] {
-                                        (c.label()) small { (k) }
-                                    }
+                nav.filters aria-label="Filter the library" {
+                    @if cat_counts.len() > 1 {
+                        div.chips {
+                            span.chips-label { "Category" }
+                            a.chip href=(home_href(None, lang, view)) aria-current=[cat.is_none().then_some("true")] { "All" }
+                            @for (c, k) in &cat_counts {
+                                a.chip href=(home_href(Some(c.token()), lang, view))
+                                    aria-current=[(cat == Some(*c)).then_some("true")] {
+                                    (c.label()) small { (k) }
                                 }
                             }
                         }
-                        @if lang_counts.len() > 1 {
-                            div.chips {
-                                span.chips-label { "Language" }
-                                a.chip href=(home_href(cat.map(CatKey::token), None)) aria-current=[lang.is_none().then_some("true")] { "All" }
-                                @for (l, k) in &lang_counts {
-                                    a.chip href=(home_href(cat.map(CatKey::token), Some(l)))
-                                        aria-current=[(lang == Some(*l)).then_some("true")] {
-                                        (language_name(l)) small { (k) }
-                                    }
+                    }
+                    @if lang_counts.len() > 1 {
+                        div.chips {
+                            span.chips-label { "Language" }
+                            a.chip href=(home_href(cat.map(CatKey::token), None, view)) aria-current=[lang.is_none().then_some("true")] { "All" }
+                            @for (l, k) in &lang_counts {
+                                a.chip href=(home_href(cat.map(CatKey::token), Some(l), view))
+                                    aria-current=[(lang == Some(*l)).then_some("true")] {
+                                    (language_name(l)) small { (k) }
                                 }
                             }
                         }
+                    }
+                    div.chips {
+                        span.chips-label { "View" }
+                        a.chip href=(home_href(cat.map(CatKey::token), lang, None)) aria-current=[(!gallery).then_some("true")] { "List" }
+                        a.chip href=(home_href(cat.map(CatKey::token), lang, Some("gallery"))) aria-current=[gallery.then_some("true")] { "Gallery" }
                     }
                 }
                 @if shown.is_empty() {
                     p.empty { "No books match these filters. " a href="/" { "Show all" } }
                 } @else if cat.is_some() || cat_counts.len() <= 1 {
-                    ul.books { @for b in &shown { li { (book_card(b)) } } }
+                    ul.books.gallery[gallery] { @for b in &shown { li { (book_card(b)) } } }
                 } @else {
                     @for (c, group) in group_by(&shown, CatKey::of) {
                         section.shelf {
                             h2.shelf-head {
-                                a href=(home_href(Some(c.token()), lang)) { (c.label()) }
+                                a href=(home_href(Some(c.token()), lang, view)) { (c.label()) }
                                 small { (group.len()) }
                             }
-                            ul.books { @for b in group { li { (book_card(b)) } } }
+                            ul.books.gallery[gallery] { @for b in group { li { (book_card(b)) } } }
                         }
                     }
                 }
@@ -362,14 +403,18 @@ pub fn home(lib: &Library, q: &HomeQuery) -> Markup {
     )
 }
 
-/// `/` with the given filters (either may be absent).
-fn home_href(cat: Option<&str>, lang: Option<&str>) -> String {
+/// `/` with the given filters and layout (any may be absent; `view` is left off
+/// for the default list, so a plain link stays `/`).
+fn home_href(cat: Option<&str>, lang: Option<&str>, view: Option<&str>) -> String {
     let mut parts = Vec::new();
     if let Some(c) = cat {
         parts.push(format!("category={}", enc(c)));
     }
     if let Some(l) = lang {
         parts.push(format!("lang={}", enc(l)));
+    }
+    if let Some(v) = view {
+        parts.push(format!("view={}", enc(v)));
     }
     if parts.is_empty() {
         "/".into()
@@ -759,5 +804,42 @@ mod tests {
         assert_eq!(super::human_size(512), "512 B");
         assert_eq!(super::human_size(1536), "1.5 KB");
         assert_eq!(super::human_size(127 * 1024 * 1024 * 1024), "127.0 GB");
+    }
+
+    #[test]
+    fn catkey_other_is_one_bucket() {
+        use super::CatKey;
+        // An explicit `_category:other` tag (any case) collapses into the same
+        // bucket as an untagged book, so the home page never grows two "Other"
+        // shelves that share the `?category=other` link.
+        assert_eq!(CatKey::parse("other"), CatKey::Other);
+        assert_eq!(CatKey::parse("OTHER"), CatKey::Other);
+        assert_eq!(CatKey::parse("other"), CatKey::parse("Other"));
+        assert_ne!(CatKey::parse("wikipedia"), CatKey::Other);
+    }
+
+    #[test]
+    fn catkey_order_wikipedia_first_other_last() {
+        use super::CatKey;
+        let mut keys = [
+            CatKey::Other,
+            CatKey::Named("stack_exchange"),
+            CatKey::Named("wiktionary"),
+            CatKey::Named("wikipedia"),
+            CatKey::Named("gutenberg"),
+        ];
+        keys.sort();
+        assert_eq!(keys[0], CatKey::Named("wikipedia"));
+        assert_eq!(keys[1], CatKey::Named("wiktionary"));
+        assert_eq!(*keys.last().unwrap(), CatKey::Other);
+    }
+
+    #[test]
+    fn home_href_omits_default_view() {
+        assert_eq!(super::home_href(None, None, None), "/");
+        assert_eq!(
+            super::home_href(Some("other"), None, Some("gallery")),
+            "/?category=other&view=gallery"
+        );
     }
 }

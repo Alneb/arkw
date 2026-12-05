@@ -1,8 +1,8 @@
-# arkw UI — the Phase-3 design language
+# arkw UI — the design language
 
-Status: **draft / design**. The interim Phase-1 UI (`views.rs` + `style.css`)
-is deliberately plain; this document is the from-scratch look that replaces it.
-Nothing here is built until the homepage direction (below) is chosen.
+Status: **implemented** (session 004). `views.rs` + `style.css` build what
+this document describes. The look's history (four passes, two of them
+rejected) is in "The look" below, so nobody repeats it.
 
 arkw is not a kiwix clone and should not look like one. It is an offline
 reading room: a small, calm, fast front door to a shelf of ZIM archives that
@@ -132,7 +132,7 @@ Books without an illustration get their initial on a plain grey tile.
   `/viewer/{book}`; hover = light grey row, underlined title.
 - **Search results:** query as the heading, "Results a–b of about N · in
   <scope>"; hits with a "from <book>" label (icon + title, multi-book only),
-  title, highlighted snippet, words · % match; prev/next pill buttons.
+  title, highlighted snippet, words · % match; prev/next bordered buttons.
   "Matching titles" sit in a sticky side panel on wide screens (≥60rem),
   stacked below on narrow ones.
 - **Book viewer** (`/viewer/{book}[/{path}]`, kiwix-serve's approach): an
@@ -163,75 +163,14 @@ Books without an illustration get their initial on a plain grey tile.
 - **Error page:** status code in mono, reason, message, "Back to the
   library" button. Rendered with the reader's theme (task-local context).
 
-## The homepage decision (resolved: all three, search-first leading)
+## The homepage decision (resolved)
 
-Left open in session 002 (the user was unsure). Three concrete directions; the
-markup stays semantic in all three so the choice is mostly CSS + the home
-handler's ordering.
+Three directions were mocked up in session 003: shelf-first, search-first,
+and a "reading room" (categories and language filters). The user's answer was
+*"I want them all, with 2 [search-first] the first one."* So the home page is
+the search box, then the category/language filters, then the shelves grouped
+by category ("Components" above). The per-book landing page that was once
+planned is covered by the viewer: the book's own main page, under arkw's bar.
 
-### A — Shelf-first (what the interim UI does)
-The book grid is the hero; search lives in the header.
-```
-┌────────────────────────────────────────────┐
-│ arkw        [ Search all books…          ]  │
-├────────────────────────────────────────────┤
-│ Library · 12 books                           │
-│ ┌──────────┐ ┌──────────┐ ┌──────────┐      │
-│ │▣ Wikipe… │ │▣ fmhy    │ │▣ Stack…  │  …   │
-│ │  desc…   │ │  desc…   │ │  desc…   │      │
-│ └──────────┘ └──────────┘ └──────────┘      │
-└────────────────────────────────────────────┘
-```
-Best when the library is small-to-medium and browsing is the point. Fewest
-moving parts; the shelf is immediately useful.
 
-### B — Search-first
-A large centred search field is the hero; the shelf is a quieter strip below.
-```
-┌────────────────────────────────────────────┐
-│ arkw                                         │
-│                                              │
-│            ARKW · offline library            │
-│      [  Search 12 books…               ]     │
-│                                              │
-│   ── your books ───────────────────────      │
-│   ▣ Wikipedia   ▣ fmhy   ▣ Stack…   …        │
-└────────────────────────────────────────────┘
-```
-Best when the library is large (dozens of big archives) and people arrive
-knowing what they want. Feels like a private search engine.
-
-### C — Reading-room (mixed)
-A slim search header, then the shelf grouped/filterable by category and
-language (using the `_category:` tag and the OPDS facets we now expose), with
-counts.
-```
-┌────────────────────────────────────────────┐
-│ arkw  [ Search… ]           light/dark ◑     │
-├────────────────────────────────────────────┤
-│ Wikipedia (3)   StackExchange (2)   Other(7) │
-│ ┌──────────┐ ┌──────────┐ ┌──────────┐      │
-│ │▣ …       │ │▣ …       │ │▣ …       │      │
-│ └──────────┘ └──────────┘ └──────────┘      │
-└────────────────────────────────────────────┘
-```
-Best when the library spans many topics; leans on the catalog facets already
-built. Most work; risks feeling like a dashboard if overdone.
-
-**Recommendation:** start from **A** (it already works and matches the "simple
-front door" feeling), and borrow C's category grouping only once a library is
-big enough to need it — a shape-based heuristic (group when > N books or > 1
-category), not a hardcoded mode. B is a good option if real libraries turn out
-to be search-led rather than browse-led.
-
-## Build order (once chosen)
-
-1. Rewrite `style.css` to the system above (tokens, type scale, spacing) — no
-   markup change, so the interim pages improve immediately.
-2. Adjust the `home` handler for the chosen layout (A needs almost nothing).
-3. Book-scoped header search inside `/content/…` is not possible without
-   wrapping article pages — instead surface it on a per-book landing that the
-   card links to (decision for a later session).
-4. Optional JS: type-ahead against `/suggest`, progressive only.
-
-_Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05 (plain look + viewer)._
+_Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05 (1.0 cleanup)._

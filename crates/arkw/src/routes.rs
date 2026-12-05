@@ -1311,7 +1311,7 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(7)]
     fn external_url_is_a_valid_header() {
-        let (mut p, mut q) = ([0u8; 4], [0u8; 1]);
+        let (mut p, mut q) = ([0u8; 3], [0u8; 1]);
         if let (Some(path), Some(query)) = (any_str(&mut p), any_str(&mut q)) {
             if let Some(u) = external_url(path, Some(query)) {
                 assert!(u.starts_with("https://"));
@@ -1326,7 +1326,7 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(6)]
     fn content_url_is_a_valid_header() {
-        let (mut b, mut p) = ([0u8; 1], [0u8; 3]);
+        let (mut b, mut p) = ([0u8; 1], [0u8; 2]);
         if let (Some(book), Some(path)) = (any_str(&mut b), any_str(&mut p)) {
             let u = content_url(book, path);
             assert!(u.starts_with("/content/"));

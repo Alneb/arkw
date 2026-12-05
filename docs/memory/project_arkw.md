@@ -39,8 +39,8 @@ hosts and local-sandbox notes live in the gitignored `private.md`
   detects the index's stem style.
 - `crates/arkw`: the axum server. kiwix URL surface, date aliases,
   ETag/Range, suggest, full-text `/search` (`fts.rs`), ArcSwap plus
-  inotify/periodic hot-reload. Interim UI in `views.rs`; the real one is
-  Phase 3. Details: DESIGN.md.
+  inotify/periodic hot-reload, viewer + themes (UI.md), security limits
+  (SECURITY.md). Details: DESIGN.md.
 
 ## Verify
 

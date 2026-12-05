@@ -1,0 +1,51 @@
+# Changelog
+
+## 1.0.0 — 2026-12-05
+
+The first stable release: a drop-in replacement for `kiwix-serve`, with its
+URL surface (minus `--urlRootLocation`, by choice) and a reader designed from
+scratch.
+
+**Reading**
+- **Book viewer.** arkw's slim bar sits above the book in a sandboxed frame:
+  library · book · search in this book (search-as-you-type) · random · theme.
+  It never covers a site's own layout. The address bar follows single-page
+  sites (VitePress and other zimit captures), so reload and bookmarks work.
+  The frame withholds scripted top-level navigation, so frame-busters
+  (fmhy.net) can't eject the page.
+- **Light / auto / dark theme**, cookie-backed, no JavaScript needed, and
+  applied *inside books*: dark mode darkens any book and keeps photos natural.
+- **Library**: search first, then category/language filters, then the books
+  as a catalogue list with exact counts.
+- **zimit / warc2zim archives**: links to sites that weren't captured go to
+  the live site from a click inside arkw, or show an "open ↗" page. Never a
+  dead end, never an open redirect.
+
+**kiwix parity**
+- `/raw/{book}/content/…`, `/raw/{book}/meta/{name}`, `/viewer#book/path`,
+  `/catch/external`, `/nojs`, alongside the existing `/content`, `/search`
+  (incl. `format=xml`), `/suggest`, `/random` and OPDS `/catalog/v2`.
+
+**Security** (docs/SECURITY.md)
+- Fuzzed ZIM reader: two crashes found and fixed. Every offset read from a
+  file now uses checked arithmetic, and the crash inputs are regression tests.
+- Hostile-ZIM limits: decompressed clusters ≤ 512 MiB; cluster cache ≤ 256 MiB;
+  metadata capped at load.
+- DoS limits:
+  - queries ≤ 256 characters;
+  - concurrent searches capped (503 + `Retry-After` when busy);
+  - large media streamed in 256 KB chunks instead of loaded whole.
+- Strict CSP and `frame-ancestors` on arkw's own pages, `Referrer-Policy:
+  same-origin` everywhere (no Referer sent to other sites), `nosniff`.
+- Kani proofs: byte ranges stay in bounds for every input; the theme switch
+  can't redirect off-site; light mode leaves books byte-identical.
+- Xapian query fuzzing (millions of queries, no crash).
+
+**Also**
+- A locked-down `docker run` recipe in the README.
+
+## 0.1.0 — 2026-12-04
+
+First public release: ZIM reader, embedded-Xapian full-text search, hot
+reload, kiwix-compatible URLs, OPDS catalog, static binaries and a
+`FROM scratch` image.

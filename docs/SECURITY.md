@@ -48,7 +48,12 @@ is not sampling. Run: `cargo kani -p arkw`. Harnesses live next to the code
 | `light_theme_is_a_no_op` ✅ | any page: light mode returns it byte-for-byte | views.rs |
 | `insertion_preserves_the_page` ⏳ | any page (≤8 B) + snippet (≤3 B): output = `page[..p] ++ snippet ++ page[p..]` with `p` = last `</body>` per an independent spec | views.rs |
 
-✅ = verified. ⏳ = written, needs more than 3 GB of RAM at these bounds
+✅ = verified. ⏳ = **not proven**: even at the smallest useful bounds
+(page ≤ 7 bytes, URL parts ≤ 3 bytes) these exceed a 3 GB / one-core budget,
+because the solver must model `Vec`/`String` growth and the percent-encoder.
+They are covered by unit tests (e.g. CR/LF and non-ASCII through
+`external_url`; insertion before `</body>`), not by proof. With a bigger machine:
+raise `MemoryMax` and re-run. Original note: ⏳ = written, needs more than 3 GB of RAM at these bounds
 (runs are capped to 3 GB / one core so they don't take the workstation down;
 see below). The first "range proof FAILED" was CBMC running **out of memory**,
 not a counterexample.

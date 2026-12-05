@@ -212,10 +212,20 @@ never hardcoded. Because arkw hot-reloads the ZIM directory itself, external
 "restart kiwix when a file appears" watchers become unnecessary. A container
 image (Phase 4) will build libxapian with the same `build-xapian.sh`.
 
-## The HTTP server (Phase 1 — `crates/arkw`)
+## The HTTP server (`crates/arkw`)
 
-Modules: `library.rs` (snapshot + scan), `watch.rs` (hot-reload), `routes.rs`
-(handlers), `views.rs` + `style.css` (interim Maud UI), `main.rs` (flags, boot).
+Modules:
+- `library.rs`: snapshot + scan, metadata caps.
+- `watch.rs`: hot-reload.
+- `routes.rs`: handlers, security headers, DoS limits, streaming; it also
+  holds the authoritative URL table in its module doc.
+- `views.rs` + `style.css`: Maud UI; see UI.md.
+- `theme.rs`: light/auto/dark cookie + per-request context.
+- `catalog.rs` + `xml.rs`: OPDS.
+- `opensearch.rs`.
+- `select.rs`: kiwix's book selection.
+- `fts.rs`: Xapian.
+- `main.rs`: flags, boot.
 
 ### Flags / env
 
@@ -224,6 +234,7 @@ Modules: `library.rs` (snapshot + scan), `watch.rs` (hot-reload), `routes.rs`
 | `--zim-dir`     | `ARKW_ZIM_DIR`     | (required)       | directory of `.zim` files            |
 | `--listen`      | `ARKW_LISTEN`      | `127.0.0.1:8080` | bind address                         |
 | `--rescan-secs` | `ARKW_RESCAN_SECS` | `60`             | safety-net full rescan interval      |
+| `--max-concurrent-reads` | `ARKW_MAX_CONCURRENT_READS` | `128` | archive reads at once (memory bound) |
 
 Logging via `RUST_LOG` (default `info`). Run locally:
 `cargo run -p arkw -- --zim-dir fixtures --listen 127.0.0.1:8080`.
@@ -232,14 +243,19 @@ Logging via `RUST_LOG` (default `info`). Run locally:
 
 | route | behaviour |
 |---|---|
-| `/` | library page (book cards: illustration, title, description, creator, language, date, size) |
+| `/` (`?category=&lang=`) | library: search box, category/language filters, books grouped by category |
+| `/viewer/{book}[/{*path}]`, `/viewer#book/path` | arkw's bar above the book in a sandboxed frame (UI.md "Book viewer"); a browser's top-level load of a `/content/` HTML page 303s here |
+| `/raw/{book}/content/{*path}`, `/raw/{book}/meta/{name}` | stored bytes, no viewer/theme (kiwix parity); one metadata value |
+| `/catch/external?source=`, `/nojs` | kiwix parity: "not in the archive — open ↗"; → `/` |
+| `/catalog/v2/…`, `/catalog/root.xml`, `/search?format=xml` | OPDS catalog and OpenSearch RSS (`catalog.rs`, `opensearch.rs`) |
+| `/_arkw/theme?set=&back=` | remember light/auto/dark (cookie), back to a local page only |
 | `/content/{book}`, `/content/{book}/` | 303 → main page (header `mainPage`, else `W/mainPage`) |
 | `/content/{book}/{*path}` | the entry, stored MIME (+`charset=utf-8` for `text/*`); ZIM redirects become HTTP 303 so relative links resolve against the real path |
 | `/random?content={book}` | 303 → random front article (`X/listing/titleOrdered/v1`, cached per book on first use; falls back to sampling `C` HTML entries) |
 | `/suggest?content={book}&term=&count=` | kiwix JSON shape: `[{value,label,kind:"path",path}…, {kind:"pattern",…}]` |
 | `/search?pattern=&books.name=&start=&pageLength=` (`content=` accepted) | full-text (Xapian) with highlighted snippets + title matches; see "Full-text `/search`" below. `pageLength` default 25, max 140 (kiwix's cap); `start` 0-based |
 | `/healthz` | `ok books=N` (deploy gate) |
-| `/_arkw/style.css`, `/_arkw/illustration/{book}` | arkw's own assets, namespaced to never collide with ZIM paths |
+| `/_arkw/style.css`, `/_arkw/{viewer,forward,suggest}.js`, `/_arkw/favicon.svg`, `/_arkw/illustration/{book}` | arkw's own assets, namespaced to never collide with ZIM paths |
 
 `{book}` = file stem (`wikipedia_en_all_maxi_2026-10`) **or** its date-less
 alias (`wikipedia_en_all_maxi` → newest dated file), mirroring kiwix-serve's
@@ -254,6 +270,10 @@ never changes for a UUID); `If-None-Match` → 304; `Cache-Control: public,
 max-age=3600` (the URL may map to a newer archive after an update, so
 revalidate hourly — cheap because of the ETag). Single-range `Range` requests →
 206 (for video/audio in ZIMs); multi-range gets the full body (RFC-allowed).
+Book HTML is different: it carries the reader's theme, so its ETag adds the UI
+version and theme, and it is `no-cache` + `Vary: Cookie, Sec-Fetch-Dest`.
+Uncompressed entries of 1 MiB or more (media) are **streamed** from the mmap in
+256 KB chunks instead of copied whole (SECURITY.md §5b).
 
 Title search (`titles_with_prefix`) is a lower-bound binary search over the
 header's title pointer list (sorted by `(namespace, title bytes)`), so it is
@@ -303,8 +323,10 @@ lowercase and UPPERCASE and merges.
   full-text hit for `Welcome`.
 - **Bad query syntax** (e.g. an unbalanced `"`) is shown inline as a per-book
   error; it is never a 500.
-- Not yet: kiwix's `format=xml` (OpenSearch RSS) and `books.id`/multiple
-  `books.name` filters. Both are parity items.
+- kiwix's `format=xml` (OpenSearch RSS), `books.id` and multiple
+  `books.name` filters are supported (session 002/003).
+- Limits: the pattern is capped at 256 characters, and at most one search
+  per CPU runs at a time (wait ≤ 10 s, else 503). See SECURITY.md §5b.
 
 Blocking archive work (page faults on a cold 127 GB mmap, zstd/xz cluster
 decompression) runs on `spawn_blocking`.
@@ -334,3 +356,5 @@ mmapped can SIGBUS the process on access. Writers must write elsewhere and
 safe — the old mmap keeps the old inode alive until its last request ends.
 
 _Updated in [session-002](memory/sessions/session-002-2026-12-04.md) — 2026-12-04._
+
+_Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05 (1.0 cleanup)._

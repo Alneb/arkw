@@ -704,16 +704,16 @@ fn human_size(n: u64) -> String {
 mod proofs {
     use super::*;
 
-    /// For ANY page (≤8 bytes) and ANY snippet (≤3 bytes): no panic, and the
+    /// For ANY page (≤7 bytes — room for a full `</body>`) and ANY snippet (≤2 bytes): no panic, and the
     /// output is the page with exactly the snippet inserted at one place —
     /// the book's own bytes are never altered or reordered. (The real snippet
     /// is the theme CSS; its content does not change this property.)
     #[kani::proof]
     #[kani::unwind(10)]
     fn insertion_preserves_the_page() {
-        let (pb, sb): ([u8; 8], [u8; 3]) = (kani::any(), kani::any());
+        let (pb, sb): ([u8; 7], [u8; 2]) = (kani::any(), kani::any());
         let (pl, sl): (usize, usize) = (kani::any(), kani::any());
-        kani::assume(pl <= 8 && sl <= 3);
+        kani::assume(pl <= 7 && sl <= 2);
         let (page, snip) = (&pb[..pl], &sb[..sl]);
         let out = insert_before_body(page.to_vec(), snip);
         // The specification, written independently of the implementation:

@@ -20,6 +20,7 @@ mod library;
 mod opensearch;
 mod routes;
 mod select;
+mod theme;
 mod views;
 mod watch;
 mod xml;

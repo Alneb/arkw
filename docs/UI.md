@@ -21,61 +21,90 @@ trustworthy — not a web app, not a dashboard.
    a navigation. Caching (ETags, immutable content) does the speed work.
 3. **Content owns the page.** arkw's chrome (header, footer) is thin and gets
    out of the way; the book's own HTML, once you are inside `/content/…`, is
-   never reframed, reflowed or restyled. The one exception is a single,
-   style-isolated floating bar (the "in-book bar", below) injected before
-   `</body>` — a Library link and a book-scoped search — so a reader is never
-   stranded with no way back. It touches nothing else on the page.
+   never reframed or reflowed. Two deliberate exceptions (session 004): a
+   style-isolated **top bar** (library · book · search in book · random ·
+   theme) injected before `</body>`, with the page pushed down by its 44px
+   height; and, in dark mode, a **darkening filter** over the book (see
+   "Theme" below). Nothing else on the page is touched.
 4. **Legible before pretty.** Reading-length line measure, generous leading,
    real type scale. Colour is used sparingly and always has a non-colour cue
    (never colour alone for state).
-5. **Light and dark are equals**, both designed, not one dimmed. `color-scheme`
-   + `prefers-color-scheme`, with a manual toggle later (needs a cookie; defer).
+5. **Light and dark are equals**, both designed, not one dimmed. One token
+   table of `light-dark()` pairs; a three-way switch (light · auto · dark) in
+   every header, remembered in a cookie (session 004).
 6. **Accessible by default.** Semantic landmarks, focus-visible rings, 4.5:1
    text contrast, 44px touch targets, `aria-label`s on icon-only controls,
    `prefers-reduced-motion` respected.
 
 ## Visual system
 
+### The look (session 004 redesign)
+
+History: Phase 3 first shipped a "warm paper & teal ink" archival identity
+(serif headings, a CSS diamond "keystone" mark — `1d6b4c3`, `178fecb`). The
+user rejected all of it (palette, serif, mark, "the whole direction"); it was
+reverted to a plain neutral look, which the user then rightly called "not a
+redesign". This is the actual redesign, built to what they asked for
+originally: *"faster, more pretty … best looking"*, designed from scratch, the
+homepage as **"all of them, with search-first leading"**, real UI inside books,
+and a light/dark theme that also applies to books.
+
+The direction is **crisp and modern** — product-like rather than archival:
+- cool neutral greys, one **indigo → violet** accent (used as a gradient only on
+  the hero title, the primary button, the logo tile and the error code),
+- system sans everywhere (`Inter` if installed, else the platform UI font),
+  heavy weights + tight tracking for headings,
+- soft depth: hairline borders, low shadows, cards lift 2px on hover,
+- one decorative flourish: a blurred accent glow behind the homepage hero,
+- logo = an open-book glyph on the indigo tile (`views::FAVICON_SVG`), used as
+  favicon, header mark and in-book mark.
+
 ### Type
-- **UI / body:** system UI sans stack (no web fonts — offline, no external
-  assets).
-- **Brand & headings:** the same sans stack, bolder. (A serif brand/heading
-  stack was tried in `1d6b4c3` and **reverted in session 004** — the user
-  rejected the whole "distinct identity" direction.)
-- **Reading measure:** `main` capped near 72rem for the shelf grid, but prose
-  (descriptions, article listings) capped near 38rem.
-- **Scale (rem):** 0.8 / 0.9 / 1.0 / 1.25 / 1.6 / 2.0. One step between levels;
-  no jumps.
-- **Mark:** none. The header wordmark is plain text "arkw"; the favicon is a
-  neutral slate document tile (three white lines). The CSS "keystone" mark and
-  the hero wordmark were reverted in session 004.
+- System sans stack (`--font`), no web fonts (offline, no external assets).
+- Scale (rem): .78 / .875 / 1 / 1.2 / 1.6 / 2.4. Headings 650–800 weight with
+  negative letter-spacing; small-caps-style uppercase labels for facets.
+- Prose measure 42rem (results, snippets); shelf grid up to 76rem.
 
-### Colour — neutral warm paper, slate accent
-Near-white warm paper, near-black warm ink, a single muted **slate-blue**
-accent. One semantic red for errors. Everything else is greys derived from the
-ink. (The "warm paper & teal ink" identity of `1d6b4c3` was reverted in
-session 004 at the user's request: palette, serif headings, keystone mark and
-"the whole direction" all rejected. This is the pre-identity palette of
-`dc9bbc8`, restored verbatim.)
+### Colour — one `light-dark()` table
+Every colour token is a `light-dark(light, dark)` pair in `:root`; the theme
+only flips `color-scheme` (`auto` → `light dark`, forced → one side), so the
+two schemes can never drift apart. Requires `light-dark()` (Chrome 123,
+Firefox 120, Safari 17.5 — all 2024); older browsers are not a target.
 
-| token      | light     | dark      | use                                  |
-|------------|-----------|-----------|--------------------------------------|
-| `--bg`     | `#fbfaf7` | `#161614` | page                                 |
-| `--fg`     | `#1d1c1a` | `#ebe8e2` | ink                                  |
-| `--muted`  | `#6b6760` | `#9a958c` | secondary text, facts                |
-| `--card`   | `#fff`    | `#1f1e1b` | raised surfaces (book cards, inputs) |
-| `--line`   | `#e6e2da` | `#2e2c28` | hairlines, borders                   |
-| `--accent` | `#3a5a8c` | `#8fb0e3` | links, focus, selected, theme-color  |
-| `--mark`   | `#ffe58a` | `#6b5a12` | search-hit highlight                 |
-| `--error`  | `#c0392b` | `#e07b6f` | failures                             |
+| token       | light     | dark      | use                                  |
+|-------------|-----------|-----------|--------------------------------------|
+| `--bg`      | `#f7f7f9` | `#0c0c10` | page                                 |
+| `--surface` | `#ffffff` | `#15151b` | cards, inputs, panels                |
+| `--surface-2`| `#f0f0f4`| `#1c1c24` | chips, fact pills, switch track      |
+| `--fg`      | `#16161d` | `#ececf1` | ink                                  |
+| `--muted`   | `#63636f` | `#9a9aa8` | secondary text                       |
+| `--line`    | `#e4e4ea` | `#26262f` | hairlines                            |
+| `--line-2`  | `#d3d3dc` | `#34343f` | input / chip borders                 |
+| `--accent`  | `#4f46e5` | `#8b87ff` | links, focus, selected chip          |
+| `--accent-2`| `#7c3aed` | `#b69cff` | gradient end                         |
+| `--mark`    | `#fde68a` | `#5b4a0f` | search-hit highlight                 |
+| `--error`   | `#d92d20` | `#ff7a6e` | failures                             |
 
-The in-book bar (`views::BOOK_BAR_CSS`) hard-codes the same values, since it
-cannot use the page's custom properties inside a book; keep them in sync and
-bump `BOOK_BAR_VERSION` when they change. Accent is used for interaction
-(links/focus), never as a large fill. Category
-accents (per `_category:` — wikipedia, stackexchange, …) are **deferred**: a
-single accent reads as one coherent product; per-category colour is a later
-opt-in, and must still pass contrast in both schemes.
+Books without an illustration get an initial on a gradient tile whose hue is
+hashed from the book name (`views::hue`, FNV-1a) — stable, and no two
+placeholders look identical.
+
+### Theme (light · auto · dark)
+- `theme.rs`: `enum Theme { Auto, Light, Dark }`, cookie `arkw_theme`, a
+  middleware that puts `{theme, here}` in a task-local so every view
+  (error pages included) renders `data-theme` and the switch's return links.
+- The switch is three plain links → `/_arkw/theme?set=…&back=<this page>` →
+  `Set-Cookie` + 303 back. `back` must be a local path (not `//`, `/\`, no
+  control chars) so it can't be an open redirect. No JavaScript.
+- **Books:** dark mode inverts the book page (`filter: invert(.9)
+  hue-rotate(180deg)` on `html`) and counter-inverts media (`img`, `video`,
+  `canvas`, `iframe`, inline `url(…)` backgrounds) and the arkw bar. Filter on
+  the *root* element is the one place it doesn't break `position:fixed`.
+  Known artefact: dark translucent overlays on images (e.g. caption bands)
+  turn light. `auto` wraps the filter in `prefers-color-scheme:dark`.
+- Caching: book HTML ETags carry `BOOK_UI_VERSION` + the theme, responses say
+  `Cache-Control: no-cache` + `Vary: Cookie`, so a theme switch shows at once
+  (revalidation is a cheap 304).
 
 ### Space & shape
 - Spacing scale: 0.25 / 0.5 / 0.75 / 1 / 1.5 / 2 / 3 rem.
@@ -91,28 +120,37 @@ opt-in, and must still pass contrast in both schemes.
 
 ## Components
 
-- **Header (every page):** brand wordmark → the search field (grows) → nothing
-  else. On the library page the field says "Search all books…"; inside a book
-  it scopes to that book (`books.name=` prefilled) and says "Search in <title>".
-- **Book card:** 48×48 illustration (or a letter badge from the title),
-  title, 2-line description clamp, a facts line (creator · language · date ·
-  size). The whole card is one link to the book's main page. This is the atom
-  of the shelf and the search "which book" chooser.
-- **Search results:** full-text hits as an ordered list — title link, snippet
-  with `<mark>` highlights, a meta line (book when multi · words · relevance%);
-  a "titles" aside for jump-to-article matches; a prev/next pager. (Already
-  built in the interim UI; Phase 3 restyles, keeps the markup.)
-- **In-book bar:** inside `/content/…`, a collapsed "arkw" pill (bottom-right,
-  `<details>`, no JS) that opens to a Library link, the book title, and a search
-  field scoped to that book (`books.name=` prefilled). Injected into served
-  HTML before `</body>`, scoped under `#__arkw` with `!important` and
-  `all: initial` so neither its styles nor the book's leak across. The served
-  HTML's ETag carries a bar version so a bar change re-validates caches.
+- **Header (every page):** logo + "arkw" → compact search pill (every page but
+  home, which has the hero) → theme switch (right). Sticky, translucent with
+  backdrop blur.
+- **Home** — the user's choice *"all of them, with search-first leading"*:
+  1. **hero**: gradient title "Your offline library", a stats line (books ·
+     articles · total size), a large pill search with a gradient button;
+  2. **filters** (reading-room): category and language chips with counts,
+     plain links `/?category=&lang=` (combinable; `category=other` = untagged
+     books). Shown only when there is more than one value to choose from;
+  3. **shelves**: grouped by category (heading links to that filter), or one
+     flat grid when a category is selected.
+- **Book card:** 56px illustration (white tile) or hashed-hue initial tile;
+  title; 2-line description; fact pills (articles · language · date · size).
+  Whole card is one link; lifts on hover.
+- **Search results:** query as the heading, "Results a–b of about N · in
+  <scope>"; hits with a "from <book>" label (icon + title, multi-book only),
+  title, highlighted snippet, words · % match; prev/next pill buttons.
+  "Matching titles" sit in a sticky side panel on wide screens (≥60rem),
+  stacked below on narrow ones.
+- **In-book top bar:** fixed, 44px, translucent: logo/"arkw" (→ library) ·
+  the book's icon + title (→ its main page) · "Search <book>…" pill
+  (`books.name=` prefilled) · random article · theme switch. Scoped under
+  `#__arkw#__arkw` (doubled id beats book id selectors), every element reset
+  with `all:unset` (SVG internals excluded), colours via `light-dark()` with
+  the bar's own `color-scheme`. On ≤640px the titles collapse to icons.
+  `BOOK_UI_VERSION` is in the ETag so a change re-validates caches.
 - **Footer:** version · source link (AGPL-3.0 §13 obligation — keep).
-- **Empty / error states:** a single calm line, never a stack trace; errors in
-  `--error` with a text label, plus a route home.
+- **Error page:** big gradient status code, reason, message, "Back to the
+  library" button. Rendered with the reader's theme (task-local context).
 
-## The open decision — what the homepage leads with
+## The homepage decision (resolved: all three, search-first leading)
 
 Left open in session 002 (the user was unsure). Three concrete directions; the
 markup stays semantic in all three so the choice is mostly CSS + the home
@@ -183,4 +221,4 @@ to be search-led rather than browse-led.
    card links to (decision for a later session).
 4. Optional JS: type-ahead against `/suggest`, progressive only.
 
-_Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05._
+_Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05 (redesign)._

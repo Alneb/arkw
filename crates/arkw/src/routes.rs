@@ -13,6 +13,7 @@
 //! | `/catalog/…`                            | OPDS catalog (`catalog.rs`)              |
 //! | `/healthz`                              | liveness + book count                    |
 //! | `/_arkw/…`                              | arkw's own assets (CSS, illustrations)   |
+//! | `/_arkw/theme?set=&back=`               | remember light/dark/auto (cookie), go back |
 //!
 //! `{book}` is the file stem or its date-less alias (`library::date_alias`).
 //! Blocking work (mmap page faults, cluster decompression) runs on
@@ -34,6 +35,7 @@ use zim::Entry;
 use crate::fts;
 use crate::library::{Book, LibraryHandle};
 use crate::select::{self, Params};
+use crate::theme::{self, Theme};
 use crate::{catalog, opensearch, views};
 
 #[derive(Clone)]
@@ -60,8 +62,12 @@ pub fn router(state: AppState) -> Router {
         .route("/_arkw/favicon.svg", get(favicon))
         .route("/favicon.ico", get(favicon))
         .route("/_arkw/illustration/{book}", get(illustration))
+        .route("/_arkw/theme", get(theme::set))
         .fallback(|| async { AppError::NotFound("No such page.".into()) })
         .with_state(state)
+        // Outermost: every page (errors included) renders with the reader's
+        // theme and knows its own URL for the theme switch.
+        .layer(axum::middleware::from_fn(theme::capture))
 }
 
 // ── errors ─────────────────────────────────────────────────────────────────
@@ -195,9 +201,16 @@ fn main_page_url(book: &Book) -> AppResult<String> {
 
 // ── handlers ───────────────────────────────────────────────────────────────
 
-async fn home(State(state): State<AppState>) -> impl IntoResponse {
+/// `/?category=&lang=` — the home page's shelf filters (both optional).
+#[derive(Deserialize, Default)]
+pub struct HomeQuery {
+    pub category: Option<String>,
+    pub lang: Option<String>,
+}
+
+async fn home(State(state): State<AppState>, Query(q): Query<HomeQuery>) -> impl IntoResponse {
     let lib = state.lib.load_full();
-    views::home(&lib)
+    views::home(&lib, &q)
 }
 
 async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
@@ -220,6 +233,9 @@ async fn content(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let if_none_match = headers.get(header::IF_NONE_MATCH).cloned();
+    // Captured here: the task-local context isn't visible on the blocking
+    // thread the read runs on.
+    let ctx = theme::current();
     blocking(move || {
         let entry = lookup(&book, &path)
             .ok_or_else(|| AppError::NotFound(format!("“{path}” is not in “{}”.", book.title())))?;
@@ -237,9 +253,9 @@ async fn content(
             .entry_mime(&entry)
             .unwrap_or("application/octet-stream");
         let is_html = raw_mime.starts_with("text/html");
-        // Salt the ETag for HTML so the injected in-book bar is part of the
-        // served representation's identity: bumping its version re-validates.
-        let etag = etag(&book, &entry, is_html);
+        // Salt the ETag for HTML so the injected in-book UI (its version and
+        // the reader's theme) is part of the served representation's identity.
+        let etag = etag(&book, &entry, is_html.then_some(ctx.theme));
         if if_none_match
             .as_ref()
             .is_some_and(|v| v.as_bytes() == etag.as_bytes())
@@ -252,27 +268,42 @@ async fn content(
             .read_blob(&entry)
             .map_err(|e| AppError::Internal(e.to_string()))?;
         if is_html {
-            // A bit of arkw inside the book: a floating Library/search bar,
-            // injected without reframing or restyling the book's own page.
-            body = views::inject_book_bar(body, &book.name, book.title());
+            // arkw inside the book: a top bar (library, book search, random,
+            // theme) and, in dark mode, a darkening filter over the page.
+            body = views::inject_book_ui(body, &book, &ctx);
         }
-        Ok(ranged_response(body, range.as_deref(), mime, etag))
+        let mut resp = ranged_response(body, range.as_deref(), mime, etag);
+        if is_html {
+            // The page depends on the theme cookie. Always revalidate (a cheap
+            // 304 via the ETag) so a theme switch shows at once instead of
+            // after the hour-long cache below expires.
+            let h = resp.headers_mut();
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+        }
+        Ok(resp)
     })
     .await
 }
 
 /// Strong ETag: archive UUID + entry index. A ZIM's content never changes for
 /// a given UUID, so this is exact; a monthly update gets a new UUID. HTML pages
-/// carry the in-book-bar version too, since the bar is injected into them.
-fn etag(book: &Book, entry: &Entry, html: bool) -> String {
+/// (`html_theme` is `Some`) also carry the in-book UI version and the theme,
+/// since both change the bytes served.
+fn etag(book: &Book, entry: &Entry, html_theme: Option<Theme>) -> String {
     let uuid: String = book
         .archive
         .uuid()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if html {
-        format!("\"{uuid}-{}-b{}\"", entry.index, views::BOOK_BAR_VERSION)
+    if let Some(t) = html_theme {
+        format!(
+            "\"{uuid}-{}-b{}-{}\"",
+            entry.index,
+            views::BOOK_UI_VERSION,
+            t.as_str()
+        )
     } else {
         format!("\"{uuid}-{}\"", entry.index)
     }
@@ -972,6 +1003,31 @@ mod http_tests {
             "no bar in non-HTML assets"
         );
 
+        // The in-book UI follows the theme cookie: dark adds the darkening
+        // filter, the ETag differs per theme (so caches never mix them), and
+        // HTML is always revalidated so a switch shows immediately.
+        assert_eq!(h[header::CACHE_CONTROL], "no-cache");
+        assert!(
+            page.contains("prefers-color-scheme:dark"),
+            "auto = follow OS"
+        );
+        let (_, hd, dark) = get(
+            &app,
+            &format!("/content/{BOOK}/index.html"),
+            Some(("cookie", "arkw_theme=dark")),
+        )
+        .await;
+        let dark = String::from_utf8_lossy(&dark);
+        assert!(dark.contains("filter:invert(.9)") && !dark.contains("prefers-color-scheme:dark"));
+        assert_ne!(hd[header::ETAG], h[header::ETAG]);
+        let (_, _, light) = get(
+            &app,
+            &format!("/content/{BOOK}/index.html"),
+            Some(("cookie", "arkw_theme=light")),
+        )
+        .await;
+        assert!(!String::from_utf8_lossy(&light).contains("filter:invert"));
+
         // Old-namespace URL form still resolves.
         let (st, _, _) = get(&app, &format!("/content/{BOOK}/A/index.html"), None).await;
         assert_eq!(st, StatusCode::OK);
@@ -1037,6 +1093,32 @@ mod http_tests {
         assert_eq!(st, StatusCode::OK);
         assert!(String::from_utf8_lossy(&body).contains(&format!("/content/{BOOK}")));
         assert_eq!(get(&app, "/healthz", None).await.2, b"ok books=1\n");
+
+        // Theme switch: sets the cookie and returns to a local page only.
+        let (st, h, _) = get(
+            &app,
+            "/_arkw/theme?set=dark&back=%2Fsearch%3Fpattern%3Dx",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert_eq!(h[header::LOCATION], "/search?pattern=x");
+        assert!(h[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .starts_with("arkw_theme=dark;"));
+        let (_, h, _) = get(&app, "/_arkw/theme?set=light&back=%2F%2Fevil.example", None).await;
+        assert_eq!(h[header::LOCATION], "/");
+        assert_eq!(
+            get(&app, "/_arkw/theme?set=pink", None).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        // arkw's own pages (errors too) render with the chosen theme.
+        let (_, _, body) = get(&app, "/", Some(("cookie", "arkw_theme=dark"))).await;
+        assert!(String::from_utf8_lossy(&body).contains("data-theme=\"dark\""));
+        let (st, _, body) = get(&app, "/nope", Some(("cookie", "arkw_theme=dark"))).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        assert!(String::from_utf8_lossy(&body).contains("data-theme=\"dark\""));
 
         // Favicon (SVG) is served for both the explicit link and the default probe.
         let (st, h, body) = get(&app, "/favicon.ico", None).await;
@@ -1320,6 +1402,25 @@ mod http_tests {
         assert!(
             rss.contains("/content/fmhy.net/") && rss.contains("/content/climate/"),
             "{rss}"
+        );
+
+        // Home filters: two categories → chips; a category filter narrows
+        // the shelf to that category's books only.
+        let (_, _, body) = get(&app, "/", None).await;
+        let home = String::from_utf8_lossy(&body);
+        assert!(
+            home.contains("href=\"/?category=wikipedia\""),
+            "category chip: {home}"
+        );
+        let (_, _, body) = get(&app, "/?category=wikipedia", None).await;
+        let home = String::from_utf8_lossy(&body);
+        assert!(home.contains("href=\"/content/climate\""));
+        assert!(!home.contains("href=\"/content/fmhy.net\""), "filtered out");
+        let (_, _, body) = get(&app, "/?category=other", None).await;
+        let home = String::from_utf8_lossy(&body);
+        assert!(
+            home.contains("href=\"/content/fmhy.net\"")
+                && !home.contains("href=\"/content/climate\"")
         );
 
         // Selecting by uuid works, and an unknown id is a 404 (like kiwix).

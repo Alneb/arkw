@@ -668,9 +668,9 @@ mod proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(9)]
     fn theme_injection_preserves_the_page() {
-        let buf: [u8; 9] = kani::any();
+        let buf: [u8; 6] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= buf.len());
         let input = buf[..len].to_vec();

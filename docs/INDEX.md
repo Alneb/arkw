@@ -12,6 +12,8 @@
 - [../.github/workflows/release.yml](../.github/workflows/release.yml) — on tag `vX.Y.Z`: static musl binaries (amd64/arm64) as a GitHub Release + multi-arch `FROM scratch` image on GHCR.
 - [../Dockerfile](../Dockerfile) — Alpine builder → static binary → `scratch` runtime as uid 65534.
 
+- [SECURITY.md](SECURITY.md) — threat model; what Kani proves, what fuzzing found and fixed, the security headers, and what is NOT covered.
+
 ## Roadmap (phases)
 
 0. **Spike** — ZIM reader + prove the embedded Xapian index opens in place. ✅
@@ -21,10 +23,17 @@
 2. **Xapian FTS** — `crates/xapian-sys` ✅ (shim + safe API + tests);
    `/search` full-text with highlighted snippets, paging, multi-book merge ✅
    (session 002; DESIGN.md "Full-text `/search`"). OpenSearch `format=xml` still to do.
-3. **The pretty UI** — designed from scratch (not a kiwix clone).
-4. **Deploy + parity** — container image, OPDS `/catalog`, remaining kiwix surfaces.
+3. **The pretty UI** — designed from scratch (not a kiwix clone). ✅ (session
+   004, after four passes: see UI.md "The look"; viewer, themes, filters.)
+4. **Deploy + parity** — container image ✅, OPDS `/catalog` ✅, OpenSearch ✅,
+   `/raw`, `/viewer#`, `/catch/external`, `/nojs` ✅ (session 004). Not done:
+   `--urlRootLocation` (serving under a sub-path).
+5. **Security** — threat model, Kani proofs, fuzzing, headers:
+   [SECURITY.md](SECURITY.md) (session 004).
 
 Later, as separate projects: fold the ZIM fetcher into the UI; a Rust website
 page-downloader.
 
 _Updated in [session-002](memory/sessions/session-002-2026-12-04.md) — 2026-12-04._
+
+_Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05._

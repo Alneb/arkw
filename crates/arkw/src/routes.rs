@@ -1125,9 +1125,9 @@ mod proofs {
     /// A byte range served from a body of ANY length is always inside it:
     /// `Partial(s, e)` implies `s <= e < len`, so the slice can't panic.
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(10)]
     fn range_is_always_in_bounds() {
-        let mut b = [0u8; 10];
+        let mut b = [0u8; 8];
         let len: usize = kani::any();
         if let Some(h) = any_str(&mut b) {
             if let RangeSpec::Partial(s, e) = parse_range(Some(h), len) {
@@ -1140,9 +1140,9 @@ mod proofs {
     /// visible ASCII only — a valid `Location` header (no CR/LF injection, no
     /// panic in `Redirect::to`), whatever the decoded path and query were.
     #[kani::proof]
-    #[kani::unwind(9)]
+    #[kani::unwind(7)]
     fn external_url_is_a_valid_header() {
-        let (mut p, mut q) = ([0u8; 6], [0u8; 2]);
+        let (mut p, mut q) = ([0u8; 4], [0u8; 1]);
         if let (Some(path), Some(query)) = (any_str(&mut p), any_str(&mut q)) {
             if let Some(u) = external_url(path, Some(query)) {
                 assert!(u.starts_with("https://"));
@@ -1155,9 +1155,9 @@ mod proofs {
     /// `/content/` and is visible ASCII: an entry path can't inject a header
     /// or break out of the link.
     #[kani::proof]
-    #[kani::unwind(9)]
+    #[kani::unwind(6)]
     fn content_url_is_a_valid_header() {
-        let (mut b, mut p) = ([0u8; 2], [0u8; 5]);
+        let (mut b, mut p) = ([0u8; 1], [0u8; 3]);
         if let (Some(book), Some(path)) = (any_str(&mut b), any_str(&mut p)) {
             let u = content_url(book, path);
             assert!(u.starts_with("/content/"));

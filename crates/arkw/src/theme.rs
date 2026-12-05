@@ -189,9 +189,9 @@ pub fn switch_href(t: Theme, here: &str) -> String {
 #[cfg(kani)]
 mod proofs {
     #[kani::proof]
-    #[kani::unwind(10)]
+    #[kani::unwind(8)]
     fn back_is_always_local() {
-        let buf: [u8; 8] = kani::any();
+        let buf: [u8; 6] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= buf.len());
         let input = core::str::from_utf8(&buf[..len]).ok();

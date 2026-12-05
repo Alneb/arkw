@@ -47,11 +47,23 @@ Then open <http://localhost:8080>. Need ZIM files? Get them from the
   that binary (`FROM scratch`) and runs as a non-root user.
 - **Fast**: memory-mapped archives, lazy decompression, ETag/304 caching and
   range requests for media.
-
-> arkw is young. Reading, serving, search and hot-reload are tested against
-> real archives. The interface is still an interim design, and a few kiwix
-> features (OPDS catalog, OpenSearch XML) are on the
-> [roadmap](docs/INDEX.md#roadmap-phases).
+- **A reader around every book.** Books open in a viewer with a slim bar
+  (library · book · search in this book · random article · theme) above the
+  page, so arkw never covers a site's own layout. Single-page sites (zimit
+  captures such as VitePress) keep the address bar in sync, so reload and
+  bookmarks work.
+- **Light / dark / auto theme**, remembered in a cookie (no JavaScript
+  needed), and applied *inside books* too: dark mode darkens any book while
+  keeping photos natural.
+- **Library filters**: browse by category and language; exact article counts.
+- **zimit/warc2zim archives done right**: links to sites that weren't
+  captured open the live site (from a click inside arkw) or an "open ↗" page
+  — never a dead end, never an open redirect.
+- **kiwix parity**: OPDS `/catalog/v2`, OpenSearch (`format=xml`), `/raw/…`,
+  `/viewer#…`, `/catch/external`, `/nojs`.
+- **Security-reviewed**: strict CSP on arkw's pages, no Referer leaks to other
+  sites, a fuzzed ZIM parser, and machine-checked (Kani) proofs for the code
+  that handles untrusted input. See [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Configuration
 

@@ -118,17 +118,20 @@ fn theme_switch(ctx: &RequestCtx) -> Markup {
 }
 
 /// Keeps the viewer in step with the book frame (progressive: without it the
-/// viewer still works, the address bar just stays on the first page). On
-/// each frame load: mirror `/content/…` into the address bar as `/viewer/…`
-/// (so reload/bookmark/share land on the same page), take the page title,
-/// and point the theme switch's "come back" at the current page.
+/// viewer still works, the address bar just stays on the first page): mirror
+/// the frame's `/content/…` URL into the address bar as `/viewer/…` (so
+/// reload/bookmark/share land on the same page), take the page title, and
+/// point the theme switch's "come back" at the current page. Runs on every
+/// frame load AND on a short poll, because single-page apps (VitePress:
+/// fmhy) change pages with `history.pushState`, which fires no load event.
 const VIEWER_JS: &str = "\
-(()=>{const f=document.getElementById('book');f.addEventListener('load',()=>{try{\
-const l=f.contentWindow.location;if(!l.pathname.startsWith('/content/'))return;\
-const v='/viewer/'+l.pathname.slice(9)+l.search+l.hash;history.replaceState(null,'',v);\
-const t=f.contentDocument.title;if(t)document.title=t+' · arkw';\
+(()=>{const f=document.getElementById('book');let last='';\
+const sync=()=>{try{const l=f.contentWindow.location;if(!l.pathname.startsWith('/content/'))return;\
+const v='/viewer/'+l.pathname.slice(9)+l.search+l.hash;const t=f.contentDocument.title;\
+if(v===last&&(!t||document.title===t+' · arkw'))return;last=v;\
+history.replaceState(null,'',v);if(t)document.title=t+' · arkw';\
 for(const a of document.querySelectorAll('.seg a')){const u=new URL(a.href);u.searchParams.set('back',v);a.href=u;}\
-}catch(e){}});})();";
+}catch(e){}};f.addEventListener('load',sync);setInterval(sync,400);})();";
 
 /// The book viewer: arkw's bar (library · book · search in book · random ·
 /// theme) above a full-height frame showing the book page at `src`.

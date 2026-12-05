@@ -272,9 +272,71 @@ fn wants_viewer(h: &HeaderMap) -> bool {
     is_top_level_page_load(h) && !from_book
 }
 
+/// What a request for a missing entry wants, by `Sec-Fetch-Dest`: only page
+/// navigations may be sent to an external site — never an image or a script,
+/// or an offline archive would silently call out (trackers included).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Dest {
+    /// A whole page: address bar, link, new tab.
+    Page,
+    /// The viewer's frame.
+    Frame,
+    /// Anything else (assets, scripts, clients without the header).
+    Other,
+}
+
+impl Dest {
+    fn of(h: &HeaderMap) -> Dest {
+        match h.get("sec-fetch-dest").and_then(|v| v.to_str().ok()) {
+            Some("document") => Dest::Page,
+            Some("iframe") | Some("frame") => Dest::Frame,
+            _ => Dest::Other,
+        }
+    }
+}
+
+/// The live URL a missing path stands for, in a warc2zim (zimit) book: such a
+/// book stores every captured URL as `host/path`, and its replay layer
+/// rewrites *external* links the same way (in some browsers — Firefox), so a
+/// click on a link to a site that wasn't crawled lands on
+/// `/content/<book>/github.com/gorhill/uBlock`. Shape-based: the first segment
+/// must look like a host name (`a.b`, letters/digits/hyphens, optional port).
+/// Callers only ask this for warc2zim books — in other ZIMs `Node.js` is an
+/// article, not a website.
+fn external_url(path: &str, query: Option<&str>) -> Option<String> {
+    let (host, rest) = path.split_once('/').unwrap_or((path, ""));
+    let (name, port) = host.split_once(':').unwrap_or((host, ""));
+    let labels: Vec<&str> = name.split('.').collect();
+    let host_like = labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && labels
+            .last()
+            .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_alphabetic()))
+        && port.bytes().all(|b| b.is_ascii_digit());
+    if !host_like {
+        return None;
+    }
+    let mut url = format!("https://{host}/{rest}");
+    if let Some(q) = query.filter(|q| !q.is_empty()) {
+        url.push('?');
+        url.push_str(q);
+    }
+    Some(url)
+}
+
+/// A warc2zim book carries its replay layer (shape, not a metadata string).
+fn is_warc2zim(book: &Book) -> bool {
+    lookup(book, "_zim_static/wombat.js").is_some()
+}
+
 async fn content(
     State(state): State<AppState>,
     Path((id, path)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let book = find_book(&state, &id)?;
@@ -284,12 +346,27 @@ async fn content(
         .map(str::to_owned);
     let if_none_match = headers.get(header::IF_NONE_MATCH).cloned();
     let top_level = wants_viewer(&headers);
+    let dest = Dest::of(&headers);
     // Captured here: the task-local context isn't visible on the blocking
     // thread the read runs on.
     let ctx = theme::current();
     blocking(move || {
-        let entry = lookup(&book, &path)
-            .ok_or_else(|| AppError::NotFound(format!("“{path}” is not in “{}”.", book.title())))?;
+        let Some(entry) = lookup(&book, &path) else {
+            // A link to a site that wasn't crawled (see `external_url`).
+            if dest != Dest::Other && is_warc2zim(&book) {
+                if let Some(url) = external_url(&path, query.as_deref()) {
+                    return Ok(match dest {
+                        Dest::Page => Redirect::to(&url).into_response(),
+                        // Most sites refuse to be framed: offer the live page in a new tab.
+                        _ => views::external_link(&url).into_response(),
+                    });
+                }
+            }
+            return Err(AppError::NotFound(format!(
+                "“{path}” is not in “{}”.",
+                book.title()
+            )));
+        };
         if entry.is_redirect() {
             // Redirect rather than serve the target's bytes, so relative links
             // inside the page resolve against the target's real path.
@@ -874,6 +951,33 @@ mod tests {
         assert_eq!(parse_range(Some("bytes=-0"), 10), RangeSpec::Unsatisfiable);
         assert_eq!(parse_range(Some("bytes=0-1,4-5"), 10), RangeSpec::Full);
         assert_eq!(parse_range(Some("items=0-1"), 10), RangeSpec::Full);
+    }
+
+    #[test]
+    fn external_urls_from_warc2zim_paths() {
+        assert_eq!(
+            external_url("github.com/gorhill/uBlock", None).as_deref(),
+            Some("https://github.com/gorhill/uBlock")
+        );
+        assert_eq!(
+            external_url("example.org:8443/a", Some("q=1")).as_deref(),
+            Some("https://example.org:8443/a?q=1")
+        );
+        assert_eq!(
+            external_url("fmhy.net", None).as_deref(),
+            Some("https://fmhy.net/")
+        );
+        // Not host-shaped: kept as a plain "not found".
+        for p in [
+            "assets/app.js",
+            "A/Foo.html",
+            "_zim_static/x.js",
+            "1.2/x",
+            "a..b/x",
+            "über.de/x",
+        ] {
+            assert_eq!(external_url(p, None), None, "{p}");
+        }
     }
 
     #[test]

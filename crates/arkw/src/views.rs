@@ -592,6 +592,24 @@ fn page_href(r: &SearchResults, start: u32) -> String {
     href
 }
 
+/// Shown in the viewer's frame for a link to a site that isn't in the
+/// archive: most sites refuse to be framed, so offer it in a new tab rather
+/// than loading it here.
+pub fn external_link(url: &str) -> Markup {
+    page(
+        "External link",
+        false,
+        html! {
+            section.oops {
+                p.code { "external" }
+                h1 { "This page is not in the archive" }
+                p { "It is a link to another website. Opening it needs an internet connection." }
+                p { a.btn href=(url) target="_blank" rel="noreferrer noopener" { "Open " (url) " ↗" } }
+            }
+        },
+    )
+}
+
 pub fn error_page(status: StatusCode, msg: &str) -> Markup {
     let reason = status.canonical_reason().unwrap_or("Error");
     page(

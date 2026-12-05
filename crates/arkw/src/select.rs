@@ -179,10 +179,7 @@ impl BookFilter {
                 return false;
             }
         }
-        if self.maxsize.is_some_and(|max| b.archive.file_len() > max) {
-            return false;
-        }
-        true
+        !self.maxsize.is_some_and(|max| b.archive.file_len() > max)
     }
 
     /// The matching books, in library order.

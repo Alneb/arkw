@@ -167,7 +167,7 @@ pub fn viewer(book: &Book, src: &str) -> Markup {
                     form.search action="/search" method="get" role="search" {
                         (PreEscaped(icon::SEARCH))
                         input type="hidden" name="books.name" value=(book.name);
-                        input type="search" name="pattern"
+                        input type="search" name="pattern" data-suggest=(book.name)
                             placeholder=(format!("Search {title}…")) aria-label=(format!("Search {title}"));
                     }
                     a.random href=(format!("/random?content={}", enc(&book.name))) target="book" rel="nofollow" { "Random" }
@@ -184,6 +184,7 @@ pub fn viewer(book: &Book, src: &str) -> Markup {
                     sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-top-navigation-by-user-activation" {}
                 // A file, not inline: the CSP allows scripts from 'self' only.
                 script src="/_arkw/viewer.js" {}
+                script src="/_arkw/suggest.js" {}
             }
         }
     }
@@ -616,6 +617,36 @@ pub fn external_link(url: &str) -> Markup {
         },
     )
 }
+
+/// Search-as-you-type for the viewer's book search (served as
+/// `/_arkw/suggest.js`). Progressive: without it the form still submits a full
+/// search. Suggestions are inserted with `textContent` only — a hostile book
+/// title can never become markup. Title picks open in the book frame.
+pub const SUGGEST_JS: &str = r#"(()=>{
+const inp=document.querySelector('input[data-suggest]');if(!inp)return;
+const book=inp.dataset.suggest,frame=document.getElementById('book');
+const ul=document.createElement('ul');ul.className='suggest';ul.hidden=true;ul.setAttribute('role','listbox');
+inp.after(ul);inp.setAttribute('autocomplete','off');
+let t=0,seq=0,sel=-1,items=[];
+const enc=p=>p.split('/').map(encodeURIComponent).join('/');
+const go=s=>{ul.hidden=true;
+ if(s.kind==='path'){const u='/content/'+encodeURIComponent(book)+'/'+enc(s.path);if(frame)frame.src=u;else location.href=u;}
+ else{inp.form.submit();}};
+const show=()=>{ul.replaceChildren(...items.map((s,i)=>{const li=document.createElement('li');
+ li.textContent=s.label;li.setAttribute('role','option');if(i===sel)li.setAttribute('aria-selected','true');
+ li.addEventListener('mousedown',e=>{e.preventDefault();go(s);});return li;}));ul.hidden=!items.length;};
+inp.addEventListener('input',()=>{clearTimeout(t);const q=inp.value.trim();
+ if(!q){items=[];show();return;}
+ t=setTimeout(async()=>{const my=++seq;
+  try{const r=await fetch('/suggest?content='+encodeURIComponent(book)+'&count=8&term='+encodeURIComponent(q));
+   if(!r.ok||my!==seq)return;items=await r.json();sel=-1;show();}catch(e){}},150);});
+inp.addEventListener('keydown',e=>{if(ul.hidden)return;
+ if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=items.length;
+  sel=e.key==='ArrowDown'?(sel+1)%n:(sel-1+n)%n;show();}
+ else if(e.key==='Enter'&&sel>=0){e.preventDefault();go(items[sel]);}
+ else if(e.key==='Escape'){ul.hidden=true;}});
+inp.addEventListener('blur',()=>setTimeout(()=>{ul.hidden=true;},150));
+})();"#;
 
 /// The forwarder for bare `/viewer` (served as `/_arkw/forward.js`).
 pub const FORWARD_JS: &str =

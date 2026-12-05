@@ -202,6 +202,16 @@ a.book-link { display: flex; align-items: center; gap: var(--s-2); min-width: 0;
 a.book-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 nav.bookbar form.search { height: 1.8rem; margin-left: auto; max-width: 24rem; }
 nav.bookbar .seg { margin-left: var(--s-2); }
+/* search-as-you-type (suggest.js): a plain list under the book search */
+nav.bookbar form.search { position: relative; }
+ul.suggest {
+  position: absolute; top: calc(100% + 2px); left: 0; right: 0; z-index: 20;
+  list-style: none; margin: 0; padding: 2px 0; background: var(--bg);
+  border: 1px solid var(--line-2); border-radius: var(--r); font-size: var(--t-sm);
+}
+ul.suggest li { padding: .3rem .6rem; cursor: pointer; color: var(--fg); }
+ul.suggest li:hover, ul.suggest li[aria-selected] { background: var(--hover); }
+ul.suggest li:last-child { color: var(--muted); }
 iframe#book { flex: 1; width: 100%; border: 0; display: block; background: #fff; }
 
 /* ── small screens ──────────────────────────────────────────────────────── */

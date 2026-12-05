@@ -74,6 +74,7 @@ pub fn router(state: AppState) -> Router {
         .route("/_arkw/style.css", get(style_css))
         .route("/_arkw/viewer.js", get(|| async { js(views::VIEWER_JS) }))
         .route("/_arkw/forward.js", get(|| async { js(views::FORWARD_JS) }))
+        .route("/_arkw/suggest.js", get(|| async { js(views::SUGGEST_JS) }))
         .route("/_arkw/favicon.svg", get(favicon))
         .route("/favicon.ico", get(favicon))
         .route("/_arkw/illustration/{book}", get(illustration))

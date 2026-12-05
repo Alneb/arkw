@@ -7,6 +7,10 @@
 //! | `/content/{book}`, `/content/{book}/`   | 302 → the book's main page               |
 //! | `/content/{book}/{*path}`               | an entry, with its stored MIME type; a browser's top-level load of an HTML page 303s to the viewer |
 //! | `/viewer/{book}[/{*path}]`              | arkw's bar + the book page in a frame    |
+//! | `/viewer#book/path`                     | kiwix's viewer address → `/viewer/book/path` |
+//! | `/raw/{book}/content/{*path}`, `/raw/{book}/meta/{name}` | stored bytes / one metadata value (kiwix) |
+//! | `/catch/external?source=`               | "not in the archive — open ↗" (kiwix)    |
+//! | `/nojs`                                 | → `/` (the library already needs no JS)  |
 //! | `/random?content={book}`                | 302 → a random article                   |
 //! | `/suggest?content={book}&term=&count=`  | JSON title suggestions (kiwix shape)     |
 //! | `/search?pattern=&books.name=&start=&pageLength=&format=` | full-text search (Xapian), title fallback; `format=xml` = OpenSearch RSS |
@@ -51,9 +55,14 @@ pub fn router(state: AppState) -> Router {
         .route("/content/{book}", get(book_root))
         .route("/content/{book}/", get(book_root))
         .route("/content/{book}/{*path}", get(content))
+        .route("/viewer", get(viewer_hash))
         .route("/viewer/{book}", get(viewer))
         .route("/viewer/{book}/", get(viewer))
         .route("/viewer/{book}/{*path}", get(viewer_path))
+        .route("/raw/{book}/content/{*path}", get(raw_content))
+        .route("/raw/{book}/meta/{name}", get(raw_meta))
+        .route("/catch/external", get(catch_external))
+        .route("/nojs", get(|| async { Redirect::to("/") }))
         .route("/random", get(random))
         .route("/suggest", get(suggest))
         .route("/search", get(search))
@@ -333,20 +342,97 @@ fn is_warc2zim(book: &Book) -> bool {
     lookup(book, "_zim_static/wombat.js").is_some()
 }
 
+/// How an entry is served.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// `/content/`: for reading — page loads go to the viewer, HTML gets the
+    /// reader's theme, links to uncrawled sites go live.
+    Reader,
+    /// `/raw/{book}/content/` (kiwix parity): the bytes exactly as stored.
+    Raw,
+}
+
 async fn content(
     State(state): State<AppState>,
     Path((id, path)): Path<(String, String)>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> AppResult<Response> {
+    serve_entry(&state, &id, path, query, &headers, Mode::Reader).await
+}
+
+/// `/raw/{book}/content/{*path}` — kiwix's raw access: no viewer, no theme.
+async fn raw_content(
+    State(state): State<AppState>,
+    Path((id, path)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    serve_entry(&state, &id, path, None, &headers, Mode::Raw).await
+}
+
+/// `/raw/{book}/meta/{name}` — one metadata value (kiwix parity).
+async fn raw_meta(
+    State(state): State<AppState>,
+    Path((id, name)): Path<(String, String)>,
+) -> AppResult<Response> {
     let book = find_book(&state, &id)?;
+    let bytes = blocking(move || {
+        book.archive
+            .metadata(&name)
+            .ok_or_else(|| AppError::NotFound(format!("No metadata “{name}”.")))
+            .map(|b| (name, b))
+    })
+    .await?;
+    let (name, b) = bytes;
+    let mime = if name.starts_with("Illustration_") {
+        "image/png"
+    } else {
+        "text/plain; charset=utf-8"
+    };
+    Ok(([(header::CONTENT_TYPE, mime)], b).into_response())
+}
+
+/// Bare `/viewer` — kiwix's viewer address is `/viewer#book/path`, and the
+/// part after `#` never reaches a server; forward it in the browser.
+async fn viewer_hash() -> impl IntoResponse {
+    views::viewer_hash_forward()
+}
+
+#[derive(Deserialize)]
+struct CatchQuery {
+    source: Option<String>,
+}
+
+/// `/catch/external?source=URL` — kiwix's "leaving the archive" page.
+async fn catch_external(Query(q): Query<CatchQuery>) -> AppResult<Response> {
+    let url = q
+        .source
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .ok_or_else(|| AppError::BadRequest("Missing or non-http ?source=.".into()))?;
+    Ok(views::external_link(&url).into_response())
+}
+
+async fn serve_entry(
+    state: &AppState,
+    id: &str,
+    path: String,
+    query: Option<String>,
+    headers: &HeaderMap,
+    mode: Mode,
+) -> AppResult<Response> {
+    let book = find_book(state, id)?;
+    let reader = mode == Mode::Reader;
     let range = headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let if_none_match = headers.get(header::IF_NONE_MATCH).cloned();
-    let top_level = wants_viewer(&headers);
-    let dest = Dest::of(&headers);
+    let top_level = reader && wants_viewer(headers);
+    let dest = if reader {
+        Dest::of(headers)
+    } else {
+        Dest::Other
+    };
     // Captured here: the task-local context isn't visible on the blocking
     // thread the read runs on.
     let ctx = theme::current();
@@ -374,13 +460,24 @@ async fn content(
                 .archive
                 .resolve(entry)
                 .map_err(|e| AppError::Internal(e.to_string()))?;
-            return Ok(Redirect::to(&content_url(&book.name, &target.path)).into_response());
+            let to = content_url(&book.name, &target.path);
+            let to = if reader {
+                to
+            } else {
+                format!(
+                    "/raw/{}/content{}",
+                    book.name,
+                    &to[format!("/content/{}", book.name).len()..]
+                )
+            };
+            return Ok(Redirect::to(&to).into_response());
         }
         let raw_mime = book
             .archive
             .entry_mime(&entry)
             .unwrap_or("application/octet-stream");
-        let is_html = raw_mime.starts_with("text/html");
+        // "HTML for reading": only these get the theme / viewer treatment.
+        let is_html = reader && raw_mime.starts_with("text/html");
         if is_html && top_level {
             // Open book pages inside the viewer, so arkw's bar sits above the
             // page instead of on top of it. The frame's own request has
@@ -1178,6 +1275,48 @@ mod http_tests {
             StatusCode::OK,
             "framebuster gets the raw page"
         );
+
+        // kiwix parity: raw bytes (no theme, no viewer redirect even for a
+        // browser page load), raw metadata, the external-link catcher, /nojs.
+        let (st, _, raw) = get(
+            &app,
+            &format!("/raw/{BOOK}/content/index.html"),
+            Some(("sec-fetch-dest", "document")),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            !String::from_utf8_lossy(&raw).contains("__arkw_theme"),
+            "raw = as stored"
+        );
+        let (st, hm, t) = get(&app, &format!("/raw/{BOOK}/meta/Title"), None).await;
+        assert_eq!(
+            (st, hm[header::CONTENT_TYPE].to_str().unwrap()),
+            (StatusCode::OK, "text/plain; charset=utf-8")
+        );
+        assert_eq!(t, b"fmhy.net");
+        assert_eq!(
+            get(&app, &format!("/raw/{BOOK}/meta/Nope"), None).await.0,
+            StatusCode::NOT_FOUND
+        );
+        let (st, _, c) = get(
+            &app,
+            "/catch/external?source=https%3A%2F%2Fexample.org%2F",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&c).contains("href=\"https://example.org/\""));
+        assert_eq!(
+            get(&app, "/catch/external?source=javascript%3Aalert(1)", None)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(get(&app, "/nojs", None).await.0.is_redirection());
+        let (st, _, v) = get(&app, "/viewer", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&v).contains("location.hash"));
 
         // The viewer: arkw's bar (library link, book-scoped search) above a
         // frame on the requested page.

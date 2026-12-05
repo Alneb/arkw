@@ -610,6 +610,19 @@ pub fn external_link(url: &str) -> Markup {
     )
 }
 
+/// Bare `/viewer`: forward kiwix's `/viewer#book/path` (the hash never
+/// reaches the server) to arkw's `/viewer/book/path`; no hash → the library.
+pub fn viewer_hash_forward() -> Markup {
+    page(
+        "Viewer",
+        true,
+        html! {
+            script { (PreEscaped("(()=>{const h=location.hash.slice(1);location.replace(h?'/viewer/'+h.replace(/^\\/+/,''):'/');})();")) }
+            noscript { p { a href="/" { "Go to the library" } } }
+        },
+    )
+}
+
 pub fn error_page(status: StatusCode, msg: &str) -> Markup {
     let reason = status.canonical_reason().unwrap_or("Error");
     page(

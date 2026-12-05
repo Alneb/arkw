@@ -1,0 +1,26 @@
+# Fuzzing the ZIM reader (cargo-fuzz / libFuzzer). A standalone workspace so the
+# main build and CI never compile it. Run (nightly):
+#   cargo +nightly fuzz run zim_open -- -max_len=65536 -max_total_time=600
+# See docs/SECURITY.md.
+[package]
+name = "arkw-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+zim = { path = "../crates/zim" }
+
+[[bin]]
+name = "zim_open"
+path = "fuzz_targets/zim_open.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

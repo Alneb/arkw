@@ -184,6 +184,24 @@ pub fn switch_href(t: Theme, here: &str) -> String {
     )
 }
 
+/// Kani proof (see routes.rs `proofs`): the theme switch can never be turned
+/// into an open redirect — for ANY `back` value, the target is a local path.
+#[cfg(kani)]
+mod proofs {
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn back_is_always_local() {
+        let buf: [u8; 8] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        let input = core::str::from_utf8(&buf[..len]).ok();
+        let b = super::safe_back(input);
+        assert!(b.starts_with('/'));
+        assert!(!b.starts_with("//") && !b.starts_with("/\\"));
+        assert!(!b.chars().any(char::is_control));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

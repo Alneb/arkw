@@ -473,7 +473,11 @@ impl Archive {
         }
         // The compressed stream runs to the next cluster (or checksum/EOF).
         let end = self.next_cluster_start(cluster)?;
-        let src = &self.mmap[cl_off + 1..end];
+        // Checked: in a truncated or malformed file the next cluster can start
+        // past EOF or before this one (found by fuzzing: a panic, not an error).
+        let src = self.mmap.get(cl_off + 1..end).ok_or(Error::Malformed(
+            "cluster extends past the file or overlaps the next",
+        ))?;
         let out = match comp {
             4 => liblzma::decode_all(src)?,
             5 => zstd::stream::decode_all(src)?,
@@ -487,8 +491,12 @@ impl Archive {
     /// File offset where the data after `cluster` begins: the next cluster's
     /// offset, or the checksum/EOF for the last one.
     fn next_cluster_start(&self, cluster: u32) -> Result<usize> {
-        if cluster + 1 < self.header.cluster_count {
-            self.cluster_offset(cluster + 1)
+        // `checked_add`: a cluster number of u32::MAX must not overflow.
+        if let Some(next) = cluster
+            .checked_add(1)
+            .filter(|&n| n < self.header.cluster_count)
+        {
+            self.cluster_offset(next)
         } else {
             // Last cluster: decoders stop at the stream end regardless; give EOF.
             Ok(self.mmap.len())

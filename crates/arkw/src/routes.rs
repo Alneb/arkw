@@ -72,6 +72,8 @@ pub fn router(state: AppState) -> Router {
         )
         .merge(catalog::router())
         .route("/_arkw/style.css", get(style_css))
+        .route("/_arkw/viewer.js", get(|| async { js(views::VIEWER_JS) }))
+        .route("/_arkw/forward.js", get(|| async { js(views::FORWARD_JS) }))
         .route("/_arkw/favicon.svg", get(favicon))
         .route("/favicon.ico", get(favicon))
         .route("/_arkw/illustration/{book}", get(illustration))
@@ -81,6 +83,61 @@ pub fn router(state: AppState) -> Router {
         // Outermost: every page (errors included) renders with the reader's
         // theme and knows its own URL for the theme switch.
         .layer(axum::middleware::from_fn(theme::capture))
+        .layer(axum::middleware::from_fn(security_headers))
+}
+
+/// arkw's own scripts, as files (the CSP allows no inline script).
+fn js(body: &'static str) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        body,
+    )
+}
+
+/// The policy for arkw's OWN pages: everything from arkw itself, no inline
+/// script, images may be `data:`; the only frame is the viewer's book
+/// (same origin); nobody else may frame arkw (clickjacking); forms only post
+/// back to arkw. No inline script or style anywhere in arkw's pages (the
+/// viewer's scripts are files under `/_arkw/`), so neither needs 'unsafe-inline'.
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
+img-src 'self' data:; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; \
+form-action 'self'; object-src 'none'";
+
+/// Security headers, set in one place. Every response: no Referer leaves for
+/// other sites (a click from a book to the web doesn't reveal what you read;
+/// arkw's own same-origin Referer checks keep working), and no MIME sniffing.
+/// arkw's own pages also get the CSP and may only be framed by arkw. Book
+/// content (`/content/`, `/raw/`) is arbitrary HTML that must run as its
+/// authors wrote it, so it gets no CSP.
+async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let book_content = {
+        let p = req.uri().path();
+        p.starts_with("/content/") || p.starts_with("/raw/")
+    };
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if !book_content {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CSP),
+        );
+        h.insert(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("SAMEORIGIN"),
+        );
+    }
+    resp
 }
 
 // ── errors ─────────────────────────────────────────────────────────────────
@@ -169,6 +226,10 @@ const PATH_ESCAPE: &AsciiSet = &CONTROLS
     .add(b'`')
     .add(b'{')
     .add(b'}');
+
+/// For a query string we pass through: it is already URL-encoded, so only
+/// what can never appear in a header (controls, space) is escaped.
+const QUERY_ESCAPE: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').add(b'`');
 
 /// `/content/{book}/{path}` for a ZIM entry path, properly escaped.
 pub fn content_url(book: &str, path: &str) -> String {
@@ -329,10 +390,14 @@ fn external_url(path: &str, query: Option<&str>) -> Option<String> {
     if !host_like {
         return None;
     }
-    let mut url = format!("https://{host}/{rest}");
+    // `rest` arrives percent-DECODED (axum's Path), so it may hold controls,
+    // CR/LF or spaces: re-encode, or the Location header is invalid (axum's
+    // Redirect::to panics on it). Non-ASCII is always encoded. The output is
+    // visible ASCII only — proven in `proofs::external_url_is_a_valid_header`.
+    let mut url = format!("https://{host}/{}", utf8_percent_encode(rest, PATH_ESCAPE));
     if let Some(q) = query.filter(|q| !q.is_empty()) {
         url.push('?');
-        url.push_str(q);
+        url.extend(utf8_percent_encode(q, QUERY_ESCAPE));
     }
     Some(url)
 }
@@ -433,6 +498,11 @@ async fn serve_entry(
     } else {
         Dest::Other
     };
+    // Who started this request: `same-origin` = a page of arkw itself. Sent
+    // regardless of the link's referrer policy (fmhy uses rel=noreferrer).
+    let same_origin = headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v == "same-origin");
     // Captured here: the task-local context isn't visible on the blocking
     // thread the read runs on.
     let ctx = theme::current();
@@ -441,10 +511,16 @@ async fn serve_entry(
             // A link to a site that wasn't crawled (see `external_url`).
             if dest != Dest::Other && is_warc2zim(&book) {
                 if let Some(url) = external_url(&path, query.as_deref()) {
-                    return Ok(match dest {
-                        Dest::Page => Redirect::to(&url).into_response(),
-                        // Most sites refuse to be framed: offer the live page in a new tab.
-                        _ => views::external_link(&url).into_response(),
+                    return Ok(if dest == Dest::Page && same_origin {
+                        // A click inside the archive: go straight to the site.
+                        Redirect::to(&url).into_response()
+                    } else {
+                        // In the frame (most sites refuse framing), or a link
+                        // from ANYWHERE ELSE: never an automatic redirect, or
+                        // arkw would be an open redirect for phishing
+                        // (`/content/<book>/evil.example/login`). The reader
+                        // sees the destination and chooses.
+                        views::external_link(&url).into_response()
                     });
                 }
             }
@@ -1030,6 +1106,66 @@ async fn illustration(
         .into_response())
 }
 
+/// Machine-checked proofs (Kani, a bounded model checker): each harness
+/// states a security property and Kani verifies it for EVERY input up to the
+/// size bound, not for samples. Run: `cargo kani -p arkw`. What they cover and
+/// what they cannot is in docs/SECURITY.md.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Any UTF-8 string of up to N bytes (every byte value, every length).
+    fn any_str<const N: usize>(buf: &mut [u8; N]) -> Option<&str> {
+        *buf = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= N);
+        core::str::from_utf8(&buf[..len]).ok()
+    }
+
+    /// A byte range served from a body of ANY length is always inside it:
+    /// `Partial(s, e)` implies `s <= e < len`, so the slice can't panic.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn range_is_always_in_bounds() {
+        let mut b = [0u8; 10];
+        let len: usize = kani::any();
+        if let Some(h) = any_str(&mut b) {
+            if let RangeSpec::Partial(s, e) = parse_range(Some(h), len) {
+                assert!(s <= e && e < len);
+            }
+        }
+    }
+
+    /// An external-link redirect target is always `https://…` and made of
+    /// visible ASCII only — a valid `Location` header (no CR/LF injection, no
+    /// panic in `Redirect::to`), whatever the decoded path and query were.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn external_url_is_a_valid_header() {
+        let (mut p, mut q) = ([0u8; 6], [0u8; 2]);
+        if let (Some(path), Some(query)) = (any_str(&mut p), any_str(&mut q)) {
+            if let Some(u) = external_url(path, Some(query)) {
+                assert!(u.starts_with("https://"));
+                assert!(u.bytes().all(|b| (0x21..=0x7e).contains(&b)));
+            }
+        }
+    }
+
+    /// Every `/content/` URL arkw generates (links, redirects) stays under
+    /// `/content/` and is visible ASCII: an entry path can't inject a header
+    /// or break out of the link.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn content_url_is_a_valid_header() {
+        let (mut b, mut p) = ([0u8; 2], [0u8; 5]);
+        if let (Some(book), Some(path)) = (any_str(&mut b), any_str(&mut p)) {
+            let u = content_url(book, path);
+            assert!(u.starts_with("/content/"));
+            assert!(u.bytes().all(|c| (0x21..=0x7e).contains(&c)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1064,6 +1200,15 @@ mod tests {
             external_url("fmhy.net", None).as_deref(),
             Some("https://fmhy.net/")
         );
+        // A decoded path with CR/LF, spaces or non-ASCII is re-encoded: the
+        // result must be a valid Location header (axum's Redirect::to panics
+        // otherwise).
+        let u = external_url("evil.example/a\r\nSet-Cookie: x=1 ü", Some("q=a b")).unwrap();
+        assert_eq!(
+            u,
+            "https://evil.example/a%0D%0ASet-Cookie:%20x=1%20%C3%BC?q=a%20b"
+        );
+        assert!(HeaderValue::from_str(&u).is_ok());
         // Not host-shaped: kept as a plain "not found".
         for p in [
             "assets/app.js",
@@ -1316,7 +1461,7 @@ mod http_tests {
         assert!(get(&app, "/nojs", None).await.0.is_redirection());
         let (st, _, v) = get(&app, "/viewer", None).await;
         assert_eq!(st, StatusCode::OK);
-        assert!(String::from_utf8_lossy(&v).contains("location.hash"));
+        assert!(String::from_utf8_lossy(&v).contains("/_arkw/forward.js"));
 
         // The viewer: arkw's bar (library link, book-scoped search) above a
         // frame on the requested page.
@@ -1472,6 +1617,28 @@ mod http_tests {
         let (st, _, body) = get(&app, "/nope", Some(("cookie", "arkw_theme=dark"))).await;
         assert_eq!(st, StatusCode::NOT_FOUND);
         assert!(String::from_utf8_lossy(&body).contains("data-theme=\"dark\""));
+
+        // Security headers: arkw's own pages get the CSP and may only be framed
+        // by arkw; book content gets no CSP (it is arbitrary HTML); nothing
+        // sends a Referer to other sites.
+        let (_, h, _) = get(&app, "/", None).await;
+        assert!(h[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .contains("script-src 'self';"));
+        assert_eq!(h[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+        assert_eq!(h[header::REFERRER_POLICY], "same-origin");
+        let (_, h, _) = get(&app, &format!("/content/{BOOK}/index.html"), None).await;
+        assert!(
+            h.get(header::CONTENT_SECURITY_POLICY).is_none(),
+            "books run as written"
+        );
+        assert_eq!(h[header::REFERRER_POLICY], "same-origin");
+        let (st, h, _) = get(&app, "/_arkw/viewer.js", None).await;
+        assert_eq!(
+            (st, h[header::CONTENT_TYPE].to_str().unwrap()),
+            (StatusCode::OK, "text/javascript; charset=utf-8")
+        );
 
         // Favicon (SVG) is served for both the explicit link and the default probe.
         let (st, h, body) = get(&app, "/favicon.ico", None).await;

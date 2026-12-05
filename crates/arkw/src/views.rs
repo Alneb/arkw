@@ -124,7 +124,7 @@ fn theme_switch(ctx: &RequestCtx) -> Markup {
 /// point the theme switch's "come back" at the current page. Runs on every
 /// frame load AND on a short poll, because single-page apps (VitePress:
 /// fmhy) change pages with `history.pushState`, which fires no load event.
-const VIEWER_JS: &str = "\
+pub const VIEWER_JS: &str = "\
 (()=>{const f=document.getElementById('book');let last='';\
 const sync=()=>{try{const l=f.contentWindow.location;if(!l.pathname.startsWith('/content/'))return;\
 const v='/viewer/'+l.pathname.slice(9)+l.search+l.hash;const t=f.contentDocument.title;\
@@ -176,7 +176,8 @@ pub fn viewer(book: &Book, src: &str) -> Markup {
                 // downloads, dialogs).
                 iframe #book name="book" src=(src) title=(title)
                     sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-top-navigation-by-user-activation" {}
-                script { (PreEscaped(VIEWER_JS)) }
+                // A file, not inline: the CSP allows scripts from 'self' only.
+                script src="/_arkw/viewer.js" {}
             }
         }
     }
@@ -610,6 +611,10 @@ pub fn external_link(url: &str) -> Markup {
     )
 }
 
+/// The forwarder for bare `/viewer` (served as `/_arkw/forward.js`).
+pub const FORWARD_JS: &str =
+    "(()=>{const h=location.hash.slice(1);location.replace(h?'/viewer/'+h.replace(/^\\/+/,''):'/');})();";
+
 /// Bare `/viewer`: forward kiwix's `/viewer#book/path` (the hash never
 /// reaches the server) to arkw's `/viewer/book/path`; no hash → the library.
 pub fn viewer_hash_forward() -> Markup {
@@ -617,7 +622,7 @@ pub fn viewer_hash_forward() -> Markup {
         "Viewer",
         true,
         html! {
-            script { (PreEscaped("(()=>{const h=location.hash.slice(1);location.replace(h?'/viewer/'+h.replace(/^\\/+/,''):'/');})();")) }
+            script src="/_arkw/forward.js" {}
             noscript { p { a href="/" { "Go to the library" } } }
         },
     )
@@ -652,6 +657,38 @@ fn human_size(n: u64) -> String {
         format!("{n} B")
     } else {
         format!("{v:.1} {}", UNITS[u])
+    }
+}
+
+/// Kani proof (see routes.rs `proofs`): injecting the theme into ANY book
+/// page never panics and never alters the book's own bytes — the output is
+/// the input with one block inserted (or the input itself, in light mode).
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn theme_injection_preserves_the_page() {
+        let buf: [u8; 9] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        let input = buf[..len].to_vec();
+        let theme = match kani::any::<u8>() % 3 {
+            0 => Theme::Light,
+            1 => Theme::Dark,
+            _ => Theme::Auto,
+        };
+        let out = inject_book_theme(input.clone(), theme);
+        let added = out.len() - input.len();
+        // The first position where they differ is where the block went in;
+        // everything before and after it is the original page, in order.
+        let pos = (0..input.len())
+            .find(|&i| out[i] != input[i])
+            .unwrap_or(input.len());
+        assert!(out[..pos] == input[..pos]);
+        assert!(out[pos + added..] == input[pos..]);
+        assert!((theme == Theme::Light) == (added == 0));
     }
 }
 

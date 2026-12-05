@@ -51,6 +51,15 @@ impl Theme {
         }
     }
 
+    /// Short visible text for the switch.
+    pub fn short(self) -> &'static str {
+        match self {
+            Theme::Auto => "Auto",
+            Theme::Light => "Light",
+            Theme::Dark => "Dark",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Theme> {
         match s {
             "auto" => Some(Theme::Auto),

@@ -5,7 +5,8 @@
 //! |-----------------------------------------|------------------------------------------|
 //! | `/`                                     | library page                             |
 //! | `/content/{book}`, `/content/{book}/`   | 302 → the book's main page               |
-//! | `/content/{book}/{*path}`               | an entry, with its stored MIME type      |
+//! | `/content/{book}/{*path}`               | an entry, with its stored MIME type; a browser's top-level load of an HTML page 303s to the viewer |
+//! | `/viewer/{book}[/{*path}]`              | arkw's bar + the book page in a frame    |
 //! | `/random?content={book}`                | 302 → a random article                   |
 //! | `/suggest?content={book}&term=&count=`  | JSON title suggestions (kiwix shape)     |
 //! | `/search?pattern=&books.name=&start=&pageLength=&format=` | full-text search (Xapian), title fallback; `format=xml` = OpenSearch RSS |
@@ -50,6 +51,9 @@ pub fn router(state: AppState) -> Router {
         .route("/content/{book}", get(book_root))
         .route("/content/{book}/", get(book_root))
         .route("/content/{book}/{*path}", get(content))
+        .route("/viewer/{book}", get(viewer))
+        .route("/viewer/{book}/", get(viewer))
+        .route("/viewer/{book}/{*path}", get(viewer_path))
         .route("/random", get(random))
         .route("/suggest", get(suggest))
         .route("/search", get(search))
@@ -222,6 +226,52 @@ async fn book_root(State(state): State<AppState>, Path(id): Path<String>) -> App
     Ok(Redirect::to(&blocking(move || main_page_url(&book)).await?))
 }
 
+/// `/viewer/{book}` — the viewer on the book's main page (the frame follows
+/// `/content/{book}`'s redirect).
+async fn viewer(State(state): State<AppState>, Path(id): Path<String>) -> AppResult<Response> {
+    let book = find_book(&state, &id)?;
+    let src = format!("/content/{}", book.name);
+    Ok(views::viewer(&book, &src).into_response())
+}
+
+/// `/viewer/{book}/{*path}` — the viewer on one page of the book.
+async fn viewer_path(
+    State(state): State<AppState>,
+    Path((id, path)): Path<(String, String)>,
+    RawQuery(q): RawQuery,
+) -> AppResult<Response> {
+    let book = find_book(&state, &id)?;
+    let mut src = content_url(&book.name, &path);
+    if let Some(q) = q {
+        src.push('?');
+        src.push_str(&q);
+    }
+    Ok(views::viewer(&book, &src).into_response())
+}
+
+/// Is this request a browser loading a whole page (address bar, link, new
+/// tab) rather than a frame/asset/script? `Sec-Fetch-Dest` is sent by every
+/// current browser; a client without it (curl, kiwix tools, old browsers) is
+/// treated as "not a page load" and gets the raw content, as kiwix serves it.
+fn is_top_level_page_load(h: &HeaderMap) -> bool {
+    h.get("sec-fetch-dest").is_some_and(|v| v == "document")
+}
+
+/// Should this request be sent to the viewer? Only a top-level page load that
+/// did NOT come from a book page itself. A book page navigating the whole
+/// window (a frame-buster, a `target=_top` link, a site's own router) has a
+/// `/content/…` referer; redirecting it would reload the viewer, whose frame
+/// does the same again — an endless loop. Those get the raw page instead.
+fn wants_viewer(h: &HeaderMap) -> bool {
+    let from_book = h
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|r| r.split_once("://").map(|(_, rest)| rest))
+        .and_then(|rest| rest.find('/').map(|i| &rest[i..]))
+        .is_some_and(|path| path.starts_with("/content/"));
+    is_top_level_page_load(h) && !from_book
+}
+
 async fn content(
     State(state): State<AppState>,
     Path((id, path)): Path<(String, String)>,
@@ -233,6 +283,7 @@ async fn content(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let if_none_match = headers.get(header::IF_NONE_MATCH).cloned();
+    let top_level = wants_viewer(&headers);
     // Captured here: the task-local context isn't visible on the blocking
     // thread the read runs on.
     let ctx = theme::current();
@@ -253,6 +304,14 @@ async fn content(
             .entry_mime(&entry)
             .unwrap_or("application/octet-stream");
         let is_html = raw_mime.starts_with("text/html");
+        if is_html && top_level {
+            // Open book pages inside the viewer, so arkw's bar sits above the
+            // page instead of on top of it. The frame's own request has
+            // `Sec-Fetch-Dest: iframe` and is served below.
+            let url = content_url(&book.name, &entry.path);
+            let viewer = format!("/viewer{}", &url["/content".len()..]);
+            return Ok(Redirect::to(&viewer).into_response());
+        }
         // Salt the ETag for HTML so the injected in-book UI (its version and
         // the reader's theme) is part of the served representation's identity.
         let etag = etag(&book, &entry, is_html.then_some(ctx.theme));
@@ -268,9 +327,9 @@ async fn content(
             .read_blob(&entry)
             .map_err(|e| AppError::Internal(e.to_string()))?;
         if is_html {
-            // arkw inside the book: a top bar (library, book search, random,
-            // theme) and, in dark mode, a darkening filter over the page.
-            body = views::inject_book_ui(body, &book, &ctx);
+            // The reader's theme (dark: a darkening filter). The bar is not
+            // injected — it lives in the viewer page around the frame.
+            body = views::inject_book_theme(body, ctx.theme);
         }
         let mut resp = ranged_response(body, range.as_deref(), mime, etag);
         if is_html {
@@ -279,7 +338,10 @@ async fn content(
             // after the hour-long cache below expires.
             let h = resp.headers_mut();
             h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-            h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+            h.insert(
+                header::VARY,
+                HeaderValue::from_static("Cookie, Sec-Fetch-Dest"),
+            );
         }
         Ok(resp)
     })
@@ -971,26 +1033,67 @@ mod http_tests {
         assert_eq!(st, StatusCode::PARTIAL_CONTENT);
         assert_eq!(part, body[..10]);
 
-        // The in-book bar is injected into HTML pages (a Library link + a
-        // book-scoped search), before the closing body tag, but never into
-        // non-HTML assets.
+        // Book HTML gets only the theme style injected (auto: the dark
+        // filter behind a media query), before the closing body tag; the bar
+        // lives in the viewer, never in the book page.
         let page = String::from_utf8_lossy(&body);
         assert!(
-            page.contains("id=\"__arkw\""),
-            "in-book bar: {}",
+            page.contains("id=\"__arkw_theme\""),
+            "theme style: {}",
             &page[..200]
-        );
-        assert!(page.contains("href=\"/\""), "library link in bar");
-        assert!(
-            page.contains("name=\"books.name\" value=\"fmhy.net_2026-01-24\""),
-            "book-scoped search"
         );
         if let Some(bodypos) = page.to_lowercase().rfind("</body>") {
             assert!(
-                page[..bodypos].contains("id=\"__arkw\""),
-                "bar sits before </body>"
+                page[..bodypos].contains("id=\"__arkw_theme\""),
+                "before </body>"
             );
         }
+
+        // A browser's top-level page load goes to the viewer; the frame's own
+        // load (and clients without Sec-Fetch-Dest) get the page itself; a
+        // top-level load *from a book page* is not redirected (no loop).
+        let url = format!("/content/{BOOK}/index.html");
+        let (st, hv, _) = get(&app, &url, Some(("sec-fetch-dest", "document"))).await;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert_eq!(
+            hv[header::LOCATION],
+            format!("/viewer/{BOOK}/index.html").as_str()
+        );
+        let (st, _, _) = get(&app, &url, Some(("sec-fetch-dest", "iframe"))).await;
+        assert_eq!(st, StatusCode::OK);
+        let req = Request::get(&url)
+            .header("sec-fetch-dest", "document")
+            .header("referer", format!("http://h/content/{BOOK}/video"));
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "framebuster gets the raw page"
+        );
+
+        // The viewer: arkw's bar (library link, book-scoped search) above a
+        // frame on the requested page.
+        let (st, _, v) = get(&app, &format!("/viewer/{BOOK}/index.html"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let v = String::from_utf8_lossy(&v);
+        assert!(
+            v.contains(&format!("src=\"/content/{BOOK}/index.html\"")),
+            "{v}"
+        );
+        assert!(v.contains("href=\"/\""), "library link");
+        assert!(
+            v.contains(&format!("name=\"books.name\" value=\"{BOOK}\"")),
+            "book search"
+        );
+        assert_eq!(
+            get(&app, "/viewer/nope", None).await.0,
+            StatusCode::NOT_FOUND
+        );
+
         let (st, _, js) = get(
             &app,
             &format!("/content/{BOOK}/assets/app.DOo0FcF1.js"),
@@ -1000,7 +1103,7 @@ mod http_tests {
         assert_eq!(st, StatusCode::OK);
         assert!(
             !String::from_utf8_lossy(&js).contains("__arkw"),
-            "no bar in non-HTML assets"
+            "nothing injected into non-HTML assets"
         );
 
         // The in-book UI follows the theme cookie: dark adds the darkening
@@ -1091,7 +1194,7 @@ mod http_tests {
 
         let (st, _, body) = get(&app, "/", None).await;
         assert_eq!(st, StatusCode::OK);
-        assert!(String::from_utf8_lossy(&body).contains(&format!("/content/{BOOK}")));
+        assert!(String::from_utf8_lossy(&body).contains(&format!("/viewer/{BOOK}")));
         assert_eq!(get(&app, "/healthz", None).await.2, b"ok books=1\n");
 
         // Theme switch: sets the cookie and returns to a local page only.
@@ -1414,13 +1517,13 @@ mod http_tests {
         );
         let (_, _, body) = get(&app, "/?category=wikipedia", None).await;
         let home = String::from_utf8_lossy(&body);
-        assert!(home.contains("href=\"/content/climate\""));
-        assert!(!home.contains("href=\"/content/fmhy.net\""), "filtered out");
+        assert!(home.contains("href=\"/viewer/climate\""));
+        assert!(!home.contains("href=\"/viewer/fmhy.net\""), "filtered out");
         let (_, _, body) = get(&app, "/?category=other", None).await;
         let home = String::from_utf8_lossy(&body);
         assert!(
-            home.contains("href=\"/content/fmhy.net\"")
-                && !home.contains("href=\"/content/climate\"")
+            home.contains("href=\"/viewer/fmhy.net\"")
+                && !home.contains("href=\"/viewer/climate\"")
         );
 
         // Selecting by uuid works, and an unknown id is a 404 (like kiwix).

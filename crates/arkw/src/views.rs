@@ -4,7 +4,7 @@
 //! switch and the home filters are plain links, the in-book UI is plain HTML.
 //! Markup stays semantic; `style.css` carries the whole look.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use axum::http::StatusCode;
 use maud::{html, Markup, PreEscaped, DOCTYPE};
@@ -16,17 +16,13 @@ use crate::theme::{self, RequestCtx, Theme};
 
 pub const STYLE_CSS: &str = include_str!("style.css");
 
-/// The favicon / logo mark: an open book, white on an indigo→violet tile.
-/// Scalable SVG, so no raster assets.
+/// The favicon: a lowercase "a" in white on a near-black square. Plain on
+/// purpose (see docs/UI.md, "The look") — a tab marker, not a brand mark.
 pub const FAVICON_SVG: &str = concat!(
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\">",
-    "<defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">",
-    "<stop offset=\"0\" stop-color=\"#6366f1\"/><stop offset=\"1\" stop-color=\"#8b5cf6\"/>",
-    "</linearGradient></defs>",
-    "<rect width=\"32\" height=\"32\" rx=\"8\" fill=\"url(#g)\"/>",
-    "<path d=\"M16 10.5c-2.2-1.6-5-2.2-8-2v13c3-.2 5.8.4 8 2 2.2-1.6 5-2.2 8-2v-13c-3-.2-5.8.4-8 2z\" ",
-    "fill=\"none\" stroke=\"#fff\" stroke-width=\"2\" stroke-linejoin=\"round\"/>",
-    "<path d=\"M16 10.5v13\" stroke=\"#fff\" stroke-width=\"2\"/></svg>"
+    "<rect width=\"32\" height=\"32\" rx=\"4\" fill=\"#1b1b1b\"/>",
+    "<text x=\"16\" y=\"23\" text-anchor=\"middle\" font-family=\"Helvetica,Arial,sans-serif\" ",
+    "font-weight=\"700\" font-size=\"22\" fill=\"#fff\">a</text></svg>"
 );
 
 /// Inline icons (24×24, stroked with `currentColor`), so they follow the
@@ -45,69 +41,13 @@ mod icon {
     }
     pub const SEARCH: &str =
         svg!("<circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"m20 20-3.6-3.6\"/>");
-    pub const SUN: &str = svg!("<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4\"/>");
-    pub const MOON: &str =
-        svg!("<path d=\"M20.5 14.1A8.5 8.5 0 1 1 9.9 3.5a6.8 6.8 0 0 0 10.6 10.6z\"/>");
-    pub const AUTO: &str = svg!("<circle cx=\"12\" cy=\"12\" r=\"8.5\"/><path d=\"M12 3.5a8.5 8.5 0 0 1 0 17z\" fill=\"currentColor\"/>");
-    pub const SHUFFLE: &str =
-        svg!("<path d=\"M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5\"/>");
 }
 
-/// The logo mark at a given pixel size (same drawing as the favicon).
-fn logo(px: u32) -> Markup {
-    html! {
-        img.logo src="/_arkw/favicon.svg" alt="" width=(px) height=(px);
-    }
-}
+// ── books: the viewer + the theme inside a book ─────────────────────────────
 
-// ── in-book UI ─────────────────────────────────────────────────────────────
-
-/// Bumped whenever the in-book UI's markup/style changes, so the salted ETag
-/// (see `routes::etag`) invalidates pages cached with an older version.
-pub const BOOK_UI_VERSION: u32 = 4;
-
-/// Height of the in-book top bar; the book's page is pushed down by this much.
-const BAR_H: &str = "44px";
-
-/// Style for the in-book top bar. It is injected into a book's own page, so
-/// it must neither inherit from nor leak into the book's CSS:
-/// - every rule is scoped under `§` (expanded to `#__arkw#__arkw`, a doubled id
-///   so it out-ranks the book's own id selectors),
-/// - every bar element starts from `all:unset` (SVG internals excluded — `d`
-///   and `fill` are CSS properties a reset would wipe),
-/// - colours are hard-coded with `light-dark()`; the bar's `color-scheme`
-///   (set inline per theme) picks the side.
-const BOOK_UI_CSS_RAW: &str = "\
-§{all:initial;position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:2147483000!important;\
-height:44px;box-sizing:border-box;display:flex;align-items:center;gap:6px;padding:0 10px;\
-font:14px/1.2 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;\
-background:light-dark(rgba(255,255,255,.92),rgba(18,18,24,.92));color:light-dark(#16161d,#ececf1);\
-border-bottom:1px solid light-dark(#e4e4ea,#26262f);backdrop-filter:saturate(1.4) blur(10px);-webkit-backdrop-filter:saturate(1.4) blur(10px);}\
-§ :where(*:not(svg,svg *)){all:unset;box-sizing:border-box;}\
-§ svg.i{display:block;flex:none;width:18px;height:18px;}\
-§ a{cursor:pointer;display:flex;align-items:center;gap:8px;color:inherit;border-radius:8px;padding:6px 8px;white-space:nowrap;}\
-§ a:hover{background:light-dark(#f0f0f4,#1f1f28);}\
-§ a:focus-visible,§ input:focus-visible{outline:2px solid light-dark(#4f46e5,#8b87ff);outline-offset:1px;}\
-§ .home{font-weight:750;letter-spacing:-.01em;}\
-§ .home img{display:block;width:22px;height:22px;border-radius:6px;}\
-§ .sep{width:1px;height:20px;background:light-dark(#e4e4ea,#2e2e38);flex:none;}\
-§ .book{min-width:0;flex:0 1 auto;font-weight:600;}\
-§ .book img{display:block;width:20px;height:20px;border-radius:4px;flex:none;}\
-§ .book span{overflow:hidden;text-overflow:ellipsis;}\
-§ form{display:flex;align-items:center;gap:6px;flex:1 1 220px;max-width:420px;margin-left:auto;height:32px;padding:0 10px;\
-border-radius:999px;background:light-dark(#f0f0f4,#1c1c24);border:1px solid light-dark(#e4e4ea,#2a2a34);color:light-dark(#63636f,#9a9aa8);}\
-§ form:focus-within{border-color:light-dark(#4f46e5,#8b87ff);}\
-§ input{flex:1;min-width:0;height:100%;color:light-dark(#16161d,#ececf1);font:inherit;}\
-§ input::placeholder{color:light-dark(#8a8a96,#7c7c8a);}\
-§ .ic{padding:7px;color:light-dark(#4a4a55,#b4b4c0);}\
-§ .seg{display:flex;gap:2px;padding:2px;border-radius:999px;background:light-dark(#f0f0f4,#1c1c24);}\
-§ .seg a{padding:5px;border-radius:999px;color:light-dark(#63636f,#9a9aa8);}\
-§ .seg a[aria-current]{background:light-dark(#fff,#2c2c38);color:light-dark(#4f46e5,#a5a2ff);box-shadow:0 1px 2px rgba(0,0,0,.15);}\
-@media (max-width:640px){§ .book span,§ .home span{display:none;}§ .sep{display:none;}}";
-
-/// `BOOK_UI_CSS_RAW` with the scope placeholder expanded (built once).
-static BOOK_UI_CSS: LazyLock<String> =
-    LazyLock::new(|| BOOK_UI_CSS_RAW.replace('§', "#__arkw#__arkw"));
+/// Bumped whenever what is injected into a book page changes, so the salted
+/// ETag (see `routes::etag`) invalidates pages cached with an older version.
+pub const BOOK_UI_VERSION: u32 = 5;
 
 /// Dark mode for a book's own page. Books are arbitrary HTML with their own
 /// hard-coded colours, so instead of restyling them the whole page is
@@ -115,98 +55,34 @@ static BOOK_UI_CSS: LazyLock<String> =
 /// inverted again so photos look right. "Media" includes inline-style
 /// `url(…)` backgrounds (image tiles), but not CSS gradients, which are
 /// decoration and should darken with the page. `invert(.9)` lands on a soft
-/// near-black rather than pure black and dims media slightly — the usual dark
-/// reading treatment. A filter on the root element is the one place it does
-/// *not* break `position:fixed` (spec: the root is exempt from becoming a
-/// containing block), so the bar stays pinned; the bar is counter-inverted
-/// like media and so shows its own dark palette.
+/// near-black rather than pure black and dims media slightly. A filter on the
+/// root element does not break the book's own `position:fixed` elements
+/// (spec: the root is exempt from becoming their containing block).
 const BOOK_DARK_CSS: &str = "\
 html{filter:invert(.9) hue-rotate(180deg)!important;background:#fff;}\
-img,video,canvas,iframe,embed,object,svg image,[style*=\"url(\"],#__arkw#__arkw{filter:invert(1) hue-rotate(180deg)!important;}";
+img,video,canvas,iframe,embed,object,svg image,[style*=\"url(\"]{filter:invert(1) hue-rotate(180deg)!important;}";
 
-/// Everything injected into a book page for the reader's theme: the bar's
-/// style, the page offset for the bar, and (dark/auto) the darkening filter.
-fn book_ui_style(theme: Theme) -> String {
-    let mut css = String::with_capacity(BOOK_UI_CSS.len() + 400);
-    // Push the book down under the bar; anchors land below it too.
-    css.push_str(&format!(
-        "html{{padding-top:{BAR_H}!important;scroll-padding-top:{BAR_H};}}"
-    ));
-    css.push_str(&BOOK_UI_CSS);
+/// The style injected into a book page for the reader's theme, or `None`
+/// (light: the book is served exactly as stored).
+fn book_theme_style(theme: Theme) -> Option<String> {
     match theme {
-        Theme::Light => {}
-        Theme::Dark => css.push_str(BOOK_DARK_CSS),
-        Theme::Auto => {
-            css.push_str("@media (prefers-color-scheme:dark){");
-            css.push_str(BOOK_DARK_CSS);
-            css.push('}');
-        }
-    }
-    css
-}
-
-/// The bar's `color-scheme`, so its `light-dark()` colours match the theme.
-fn color_scheme(theme: Theme) -> &'static str {
-    match theme {
-        Theme::Auto => "light dark",
-        Theme::Light => "light",
-        Theme::Dark => "dark",
+        Theme::Light => None,
+        Theme::Dark => Some(BOOK_DARK_CSS.to_string()),
+        Theme::Auto => Some(format!(
+            "@media (prefers-color-scheme:dark){{{BOOK_DARK_CSS}}}"
+        )),
     }
 }
 
-/// The three-way light / auto / dark switch: plain links that set the cookie
-/// and come back here (no JavaScript).
-fn theme_switch(ctx: &RequestCtx) -> Markup {
-    html! {
-        span.seg role="group" aria-label="Theme" {
-            @for t in Theme::ALL {
-                a href=(theme::switch_href(t, &ctx.here)) title=(t.label()) aria-label=(t.label())
-                    aria-current=[(t == ctx.theme).then_some("true")] rel="nofollow" {
-                    (PreEscaped(match t {
-                        Theme::Light => icon::SUN,
-                        Theme::Auto => icon::AUTO,
-                        Theme::Dark => icon::MOON,
-                    }))
-                }
-            }
-        }
-    }
-}
-
-/// The in-book top bar: arkw home · this book (→ its main page) · search in
-/// this book · random article · theme switch.
-fn book_bar(book: &Book, ctx: &RequestCtx) -> Markup {
-    let title = book.title();
-    html! {
-        style { (PreEscaped(book_ui_style(ctx.theme))) }
-        nav id="__arkw" aria-label="arkw" style=(format!("color-scheme:{}", color_scheme(ctx.theme))) {
-            a.home href="/" title="Library" { (logo(22)) span { "arkw" } }
-            span.sep {}
-            a.book href=(format!("/content/{}", book.name)) title=(title) {
-                @if book.meta.illustration.is_some() {
-                    img src=(format!("/_arkw/illustration/{}", book.name)) alt="" width="20" height="20";
-                }
-                span { (title) }
-            }
-            form action="/search" method="get" role="search" {
-                (PreEscaped(icon::SEARCH))
-                input type="hidden" name="books.name" value=(book.name);
-                input type="search" name="pattern"
-                    placeholder=(format!("Search {title}…")) aria-label=(format!("Search {title}"));
-            }
-            a.ic href=(format!("/random?content={}", enc(&book.name))) title="Random article" aria-label="Random article" rel="nofollow" {
-                (PreEscaped(icon::SHUFFLE))
-            }
-            (theme_switch(ctx))
-        }
-    }
-}
-
-/// Inject the in-book UI into a served HTML page, just before `</body>` (or
-/// appended if there is none). The book's own markup is left untouched; only
-/// the isolated bar and its style (incl. the dark filter) are added.
-pub fn inject_book_ui(mut body: Vec<u8>, book: &Book, ctx: &RequestCtx) -> Vec<u8> {
-    let snippet = book_bar(book, ctx).into_string();
+/// Inject the reader's theme into a served book page, just before `</body>`
+/// (or appended if there is none). This is the ONLY change arkw makes to a
+/// book's HTML — the bar lives in the viewer page around it, so it can never
+/// cover the book's own layout (e.g. a site's fixed header).
+pub fn inject_book_theme(mut body: Vec<u8>, theme: Theme) -> Vec<u8> {
+    let Some(css) = book_theme_style(theme) else {
+        return body;
+    };
+    let snippet = format!("<style id=\"__arkw_theme\">{css}</style>");
     let snippet = snippet.as_bytes();
     // Find the last `</body>` case-insensitively by scanning the raw bytes —
     // no full lowercased copy of the page. `rposition` over `windows` searches
@@ -222,6 +98,75 @@ pub fn inject_book_ui(mut body: Vec<u8>, book: &Book, ctx: &RequestCtx) -> Vec<u
         None => {
             body.extend_from_slice(snippet);
             body
+        }
+    }
+}
+
+/// The three-way light / auto / dark switch: plain links that set the cookie
+/// and come back here (no JavaScript).
+fn theme_switch(ctx: &RequestCtx) -> Markup {
+    html! {
+        span.seg role="group" aria-label="Theme" {
+            @for t in Theme::ALL {
+                a href=(theme::switch_href(t, &ctx.here)) title=(t.label())
+                    aria-current=[(t == ctx.theme).then_some("true")] rel="nofollow" {
+                    (t.short())
+                }
+            }
+        }
+    }
+}
+
+/// Keeps the viewer in step with the book frame (progressive: without it the
+/// viewer still works, the address bar just stays on the first page). On
+/// each frame load: mirror `/content/…` into the address bar as `/viewer/…`
+/// (so reload/bookmark/share land on the same page), take the page title,
+/// and point the theme switch's "come back" at the current page.
+const VIEWER_JS: &str = "\
+(()=>{const f=document.getElementById('book');f.addEventListener('load',()=>{try{\
+const l=f.contentWindow.location;if(!l.pathname.startsWith('/content/'))return;\
+const v='/viewer/'+l.pathname.slice(9)+l.search+l.hash;history.replaceState(null,'',v);\
+const t=f.contentDocument.title;if(t)document.title=t+' · arkw';\
+for(const a of document.querySelectorAll('.seg a')){const u=new URL(a.href);u.searchParams.set('back',v);a.href=u;}\
+}catch(e){}});})();";
+
+/// The book viewer: arkw's bar (library · book · search in book · random ·
+/// theme) above a full-height frame showing the book page at `src`.
+pub fn viewer(book: &Book, src: &str) -> Markup {
+    let ctx = theme::current();
+    let title = book.title();
+    html! {
+        (DOCTYPE)
+        html lang="en" data-theme=(ctx.theme.as_str()) {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { (title) " · arkw" }
+                link rel="stylesheet" href="/_arkw/style.css";
+                link rel="icon" type="image/svg+xml" href="/_arkw/favicon.svg";
+            }
+            body.viewer {
+                nav.bookbar aria-label="arkw" {
+                    a.brand href="/" title="Library" { "arkw" }
+                    span.sep aria-hidden="true" { "/" }
+                    a.book-link href=(format!("/content/{}", book.name)) target="book" title=(title) {
+                        @if book.meta.illustration.is_some() {
+                            img src=(format!("/_arkw/illustration/{}", book.name)) alt="" width="18" height="18";
+                        }
+                        span { (title) }
+                    }
+                    form.search action="/search" method="get" role="search" {
+                        (PreEscaped(icon::SEARCH))
+                        input type="hidden" name="books.name" value=(book.name);
+                        input type="search" name="pattern"
+                            placeholder=(format!("Search {title}…")) aria-label=(format!("Search {title}"));
+                    }
+                    a.random href=(format!("/random?content={}", enc(&book.name))) target="book" rel="nofollow" { "Random" }
+                    (theme_switch(&ctx))
+                }
+                iframe #book name="book" src=(src) title=(title) {}
+                script { (PreEscaped(VIEWER_JS)) }
+            }
         }
     }
 }
@@ -249,7 +194,7 @@ fn page(title: &str, header_search: bool, body: Markup) -> Markup {
             }
             body {
                 header.top {
-                    a.brand href="/" { (logo(26)) span { "arkw" } }
+                    a.brand href="/" { "arkw" }
                     @if header_search {
                         form.search action="/search" method="get" role="search" {
                             (PreEscaped(icon::SEARCH))
@@ -335,18 +280,16 @@ pub fn home(lib: &Library, q: &HomeQuery) -> Markup {
         false,
         html! {
             section.hero {
-                h1.hero-title { "Your offline library" }
-                p.hero-sub {
-                    (n) " " (books)
-                    @if articles > 0 { " · " (compact(articles)) " articles" }
-                    " · " (human_size(bytes))
-                }
                 form.hero-search action="/search" method="get" role="search" {
-                    (PreEscaped(icon::SEARCH))
                     input type="search" name="pattern"
                         placeholder=(format!("Search {n} {books}…"))
                         aria-label="Search all books" autofocus;
                     button type="submit" { "Search" }
+                }
+                p.hero-sub {
+                    (n) " " (books)
+                    @if articles > 0 { " · " (thousands(articles)) " articles" }
+                    " · " (human_size(bytes))
                 }
             }
             @if n == 0 {
@@ -494,35 +437,24 @@ fn language_name(code: &str) -> String {
     name.into()
 }
 
-/// A stable hue (0–359) for a book without an illustration, so its initial
-/// tile gets its own colour instead of every placeholder looking the same.
-fn hue(name: &str) -> u32 {
-    // FNV-1a: tiny, stable across runs and platforms.
-    let h = name.bytes().fold(0x811c_9dc5_u32, |h, b| {
-        (h ^ b as u32).wrapping_mul(0x0100_0193)
-    });
-    h % 360
-}
-
+/// One catalogue row: icon, title + description, and a line of facts.
 fn book_card(b: &Book) -> Markup {
     html! {
-        a.book href=(format!("/content/{}", b.name)) {
+        a.book href=(format!("/viewer/{}", b.name)) {
             @if b.meta.illustration.is_some() {
-                img.cover src=(format!("/_arkw/illustration/{}", b.name)) alt="" width="56" height="56" loading="lazy";
+                img.cover src=(format!("/_arkw/illustration/{}", b.name)) alt="" width="40" height="40" loading="lazy";
             } @else {
-                span.cover.noicon style=(format!("--h:{}", hue(&b.name))) {
-                    (b.title().chars().next().unwrap_or('?'))
-                }
+                span.cover.noicon { (b.title().chars().next().unwrap_or('?')) }
             }
             span.info {
                 strong { (b.title()) }
                 @if let Some(d) = &b.meta.description { span.desc { (d) } }
-                span.facts {
-                    @if b.meta.article_count > 0 { span { (compact(b.meta.article_count)) " articles" } }
-                    @if let Some(l) = &b.meta.language { span { (language_name(l.split(',').next().unwrap_or(l).trim())) } }
-                    @if let Some(d) = &b.meta.date { span { (d) } }
-                    span { (human_size(b.archive.file_len())) }
-                }
+            }
+            span.facts {
+                @if b.meta.article_count > 0 { span { (thousands(b.meta.article_count)) " articles" } }
+                @if let Some(l) = &b.meta.language { span { (language_name(l.split(',').next().unwrap_or(l).trim())) } }
+                @if let Some(d) = &b.meta.date { span { (d) } }
+                span { (human_size(b.archive.file_len())) }
             }
         }
     }
@@ -533,14 +465,17 @@ fn enc(s: &str) -> String {
     utf8_percent_encode(s, NON_ALPHANUMERIC).to_string()
 }
 
-/// 1234 → "1.2k", 6_200_000 → "6.2M".
-fn compact(n: u64) -> String {
-    match n {
-        0..1_000 => n.to_string(),
-        1_000..1_000_000 => format!("{:.1}k", n as f64 / 1e3),
-        _ => format!("{:.1}M", n as f64 / 1e6),
+/// 3804 → "3,804": exact counts read as a catalogue, not a dashboard.
+fn thousands(n: u64) -> String {
+    let d = n.to_string();
+    let mut out = String::with_capacity(d.len() + d.len() / 3);
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
     }
-    .replace(".0", "")
+    out
 }
 
 pub fn search(r: &SearchResults) -> Markup {
@@ -680,6 +615,13 @@ fn human_size(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thousands() {
+        assert_eq!(super::thousands(7), "7");
+        assert_eq!(super::thousands(3804), "3,804");
+        assert_eq!(super::thousands(6_200_000), "6,200,000");
+    }
+
     #[test]
     fn sizes() {
         assert_eq!(super::human_size(512), "512 B");

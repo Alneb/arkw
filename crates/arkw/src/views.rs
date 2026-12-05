@@ -67,9 +67,13 @@ fn book_bar(name: &str, title: &str) -> String {
 pub fn inject_book_bar(mut body: Vec<u8>, name: &str, title: &str) -> Vec<u8> {
     let snippet = book_bar(name, title);
     let snippet = snippet.as_bytes();
-    // Case-insensitive search for the last `</body>`.
-    let lower: Vec<u8> = body.iter().map(u8::to_ascii_lowercase).collect();
-    match lower.windows(7).rposition(|w| w == b"</body>") {
+    // Find the last `</body>` case-insensitively by scanning the raw bytes —
+    // no full lowercased copy of the page. `rposition` over `windows` searches
+    // from the end, so it stops at the trailing tag after reading little.
+    match body
+        .windows(7)
+        .rposition(|w| w.eq_ignore_ascii_case(b"</body>"))
+    {
         Some(pos) => {
             body.splice(pos..pos, snippet.iter().copied());
             body

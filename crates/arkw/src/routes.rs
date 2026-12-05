@@ -334,6 +334,13 @@ fn ranged_response(body: Vec<u8>, range: Option<&str>, mime: String, etag: Strin
     }
     h.insert(header::ETAG, HeaderValue::from_str(&etag).expect("ascii"));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    // Archive bytes are untrusted and served same-origin: honour the stored
+    // MIME type exactly, never let the browser sniff an asset into something
+    // executable.
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     // Revalidate hourly: the URL may point at a newer archive after an update,
     // but the ETag makes revalidation a cheap 304.
     h.insert(
@@ -487,6 +494,11 @@ fn capitalize(s: &str) -> String {
 /// Default / maximum results per page (kiwix-serve caps `pageLength` at 140).
 const PAGE_LEN_DEFAULT: u32 = 25;
 const PAGE_LEN_MAX: u32 = 140;
+/// Deepest page offset honoured. The multi-book merge fetches `start + page_len`
+/// hits from every book to rank them, so an unbounded `start` is both pointless
+/// (no one pages ten-thousand results deep) and a lever for a huge fetch / a
+/// `u32` overflow. Clamp it.
+const PAGE_START_MAX: u32 = 10_000;
 
 /// A full-text hit together with the book it came from.
 pub struct BookHit {
@@ -548,7 +560,7 @@ async fn search(State(state): State<AppState>, RawQuery(raw): RawQuery) -> AppRe
     };
     let pattern = p.get("pattern").unwrap_or_default().to_owned();
     let sel = select::for_search(&state.lib.load(), &p)?;
-    let start = p.num::<u32>("start")?.unwrap_or(0);
+    let start = p.num::<u32>("start")?.unwrap_or(0).min(PAGE_START_MAX);
     let page_len = p
         .num::<u32>("pageLength")?
         .unwrap_or(PAGE_LEN_DEFAULT)
@@ -605,7 +617,8 @@ fn run_search(res: &mut SearchResults, books: Vec<Arc<Book>>) {
         let mut merged: Vec<(usize, u32, i32)> = Vec::new();
         for (bi, book) in indexed.iter().enumerate() {
             let fts = book.fts().expect("partitioned on fts()");
-            match fts.search(&book.archive, &pattern, 0, res.start + res.page_len, false) {
+            let want = res.start.saturating_add(res.page_len);
+            match fts.search(&book.archive, &pattern, 0, want, false) {
                 Ok(page) => {
                     res.estimated += u64::from(page.estimated);
                     merged.extend(
@@ -990,6 +1003,9 @@ mod http_tests {
         let (_, _, body) = get(&app, "/search?pattern=torrent&start=2&pageLength=2", None).await;
         assert!(String::from_utf8_lossy(&body).contains("start=\"3\""));
         let (st, _, _) = get(&app, "/search?pattern=%22unbalanced", None).await;
+        assert_eq!(st, StatusCode::OK);
+        // A huge start is clamped, not overflowed into a panic/500.
+        let (st, _, _) = get(&app, "/search?pattern=torrent&start=4000000000", None).await;
         assert_eq!(st, StatusCode::OK);
 
         let (st, _, body) = get(&app, "/", None).await;

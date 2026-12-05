@@ -13,16 +13,18 @@ use crate::routes::{content_url, SearchResults};
 
 pub const STYLE_CSS: &str = include_str!("style.css");
 
-/// The favicon: arkw's keystone mark (a teal diamond on a warm-paper tile),
-/// drawn as a scalable SVG so it needs no raster assets.
+/// The favicon: a plain document tile, drawn as a scalable SVG so it needs no
+/// raster assets. Neutral — no distinct visual identity (reverted Phase-3).
 pub const FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\">\
-<rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#faf7f1\"/>\
-<rect x=\"10\" y=\"10\" width=\"12\" height=\"12\" rx=\"2\" fill=\"#1f6f6b\" transform=\"rotate(45 16 16)\"/>\
+<rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#3a5a8c\"/>\
+<rect x=\"9\" y=\"8\" width=\"14\" height=\"3\" rx=\"1.5\" fill=\"#fff\"/>\
+<rect x=\"9\" y=\"14.5\" width=\"14\" height=\"3\" rx=\"1.5\" fill=\"#fff\"/>\
+<rect x=\"9\" y=\"21\" width=\"9\" height=\"3\" rx=\"1.5\" fill=\"#fff\"/>\
 </svg>";
 
 /// Bumped whenever the in-book bar's markup/style changes, so the salted ETag
 /// (see `routes::content`) invalidates pages cached with an older bar.
-pub const BOOK_BAR_VERSION: u32 = 2;
+pub const BOOK_BAR_VERSION: u32 = 3;
 
 /// Style for the in-book bar. Fully self-contained and scoped under `#__arkw`
 /// with `!important`, because it is injected into a book's own page and must
@@ -34,10 +36,10 @@ const BOOK_BAR_CSS: &str = "\
 #__arkw summary::-webkit-details-marker{display:none;}\
 #__arkw[open] summary{border-bottom-left-radius:4px;border-bottom-right-radius:4px;}\
 #__arkw .p{position:absolute;right:0;bottom:100%;margin-bottom:8px;background:#fff;color:#1d1c1a;border:1px solid #e6e2da;border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.25);padding:10px;width:min(78vw,320px);display:flex;flex-direction:column;gap:8px;font-size:14px;}\
-#__arkw .p a{color:#1f6f6b;text-decoration:none;font-weight:600;}\
+#__arkw .p a{color:#3a5a8c;text-decoration:none;font-weight:600;}\
 #__arkw .t{color:#6b6760;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}\
 #__arkw input[type=search]{width:100%;box-sizing:border-box;padding:.45em .6em;border:1px solid #e6e2da;border-radius:8px;font:inherit;font-size:14px;}\
-@media (prefers-color-scheme:dark){#__arkw .p{background:#1f201d;color:#ebe8e2;border-color:#2e2f2a;}#__arkw .p a{color:#5cc2bb;}#__arkw input[type=search]{background:#141513;color:#ebe8e2;border-color:#2e2f2a;}#__arkw .t{color:#9a958c;}}";
+@media (prefers-color-scheme:dark){#__arkw .p{background:#1f1e1b;color:#ebe8e2;border-color:#2e2c28;}#__arkw .p a{color:#8fb0e3;}#__arkw input[type=search]{background:#161614;color:#ebe8e2;border-color:#2e2c28;}#__arkw .t{color:#9a958c;}}";
 
 /// The in-book bar: a collapsed "arkw" pill (bottom-right) that opens to a
 /// Library link and a search scoped to this book. Pure HTML — the `<details>`
@@ -98,7 +100,7 @@ fn page(title: &str, header_search: bool, body: Markup) -> Markup {
                 title { (title) " · arkw" }
                 link rel="stylesheet" href="/_arkw/style.css";
                 link rel="icon" type="image/svg+xml" href="/_arkw/favicon.svg";
-                meta name="theme-color" content="#1f6f6b";
+                meta name="theme-color" content="#3a5a8c";
                 // Browsers offer "add search engine" from this.
                 link rel="search" type="application/opensearchdescription+xml" title="arkw" href="/search/searchdescription.xml";
             }
@@ -136,7 +138,6 @@ pub fn home(lib: &Library) -> Markup {
         false,
         html! {
             section.hero {
-                p.hero-brand { "arkw" }
                 p.hero-sub { "Offline library · " (n) " " (books) }
                 form.hero-search action="/search" method="get" {
                     input type="search" name="pattern"

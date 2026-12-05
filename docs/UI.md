@@ -39,34 +39,40 @@ trustworthy — not a web app, not a dashboard.
 ### Type
 - **UI / body:** system UI sans stack (no web fonts — offline, no external
   assets).
-- **Brand & headings:** a system **serif** stack (`--serif`: Iowan Old Style /
-  Palatino / Georgia / serif) for the wordmark, `h1`/hero and shelf headings —
-  a quiet reading-room character against the sans body. Still zero web fonts.
+- **Brand & headings:** the same sans stack, bolder. (A serif brand/heading
+  stack was tried in `1d6b4c3` and **reverted in session 004** — the user
+  rejected the whole "distinct identity" direction.)
 - **Reading measure:** `main` capped near 72rem for the shelf grid, but prose
   (descriptions, article listings) capped near 38rem.
 - **Scale (rem):** 0.8 / 0.9 / 1.0 / 1.25 / 1.6 / 2.0. One step between levels;
   no jumps.
-- **Mark:** a small 45°-rotated teal square (a "keystone") precedes the
-  wordmark — arkw's only logo, drawn in CSS, no image.
+- **Mark:** none. The header wordmark is plain text "arkw"; the favicon is a
+  neutral slate document tile (three white lines). The CSS "keystone" mark and
+  the hero wordmark were reverted in session 004.
 
-### Colour — "warm paper & teal ink"
-Paper-warm background, near-black warm ink, a single **archival teal** accent
-(not a generic blue — it is what gives arkw its own identity). One semantic red
-for errors. Everything else is greys derived from the ink.
+### Colour — neutral warm paper, slate accent
+Near-white warm paper, near-black warm ink, a single muted **slate-blue**
+accent. One semantic red for errors. Everything else is greys derived from the
+ink. (The "warm paper & teal ink" identity of `1d6b4c3` was reverted in
+session 004 at the user's request: palette, serif headings, keystone mark and
+"the whole direction" all rejected. This is the pre-identity palette of
+`dc9bbc8`, restored verbatim.)
 
 | token      | light     | dark      | use                                  |
 |------------|-----------|-----------|--------------------------------------|
-| `--bg`     | `#faf7f1` | `#141513` | page                                 |
-| `--fg`     | `#1c1b19` | `#ebe8e2` | ink                                  |
-| `--muted`  | `#6a655c` | `#9a958c` | secondary text, facts                |
-| `--card`   | `#fffdf9` | `#1f201d` | raised surfaces (book cards, inputs) |
-| `--line`   | `#e7e1d6` | `#2e2f2a` | hairlines, borders                   |
-| `--accent` | `#1f6f6b` | `#5cc2bb` | links, focus, selected, the mark     |
-| `--mark`   | `#ffe08a` | `#6b5a12` | search-hit highlight                 |
-| `--error`  | `#b5402e` | `#e58071` | failures                             |
+| `--bg`     | `#fbfaf7` | `#161614` | page                                 |
+| `--fg`     | `#1d1c1a` | `#ebe8e2` | ink                                  |
+| `--muted`  | `#6b6760` | `#9a958c` | secondary text, facts                |
+| `--card`   | `#fff`    | `#1f1e1b` | raised surfaces (book cards, inputs) |
+| `--line`   | `#e6e2da` | `#2e2c28` | hairlines, borders                   |
+| `--accent` | `#3a5a8c` | `#8fb0e3` | links, focus, selected, theme-color  |
+| `--mark`   | `#ffe58a` | `#6b5a12` | search-hit highlight                 |
+| `--error`  | `#c0392b` | `#e07b6f` | failures                             |
 
-Accent is used for interaction (links/focus) and the mark, never as a large
-fill. Category
+The in-book bar (`views::BOOK_BAR_CSS`) hard-codes the same values, since it
+cannot use the page's custom properties inside a book; keep them in sync and
+bump `BOOK_BAR_VERSION` when they change. Accent is used for interaction
+(links/focus), never as a large fill. Category
 accents (per `_category:` — wikipedia, stackexchange, …) are **deferred**: a
 single accent reads as one coherent product; per-category colour is a later
 opt-in, and must still pass contrast in both schemes.
@@ -177,4 +183,4 @@ to be search-led rather than browse-led.
    card links to (decision for a later session).
 4. Optional JS: type-ahead against `/suggest`, progressive only.
 
-_Updated in [session-003](memory/sessions/session-003.md) — 2026-12-05._
+_Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05._

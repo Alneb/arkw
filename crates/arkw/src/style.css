@@ -4,14 +4,10 @@
    handlers. Progressive: core pages need no JavaScript. */
 
 :root {
-  /* "warm paper & teal ink" palette (UI.md) — archival, not a generic blue. */
-  --bg: #faf7f1; --fg: #1c1b19; --muted: #6a655c;
-  --card: #fffdf9; --line: #e7e1d6; --accent: #1f6f6b;
-  --mark: #ffe08a; --error: #b5402e;
-
-  /* type: system sans for UI/body, system serif for the brand and headings
-     (reading-room character, still zero web fonts / offline). */
-  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  /* warm-paper palette (UI.md) */
+  --bg: #fbfaf7; --fg: #1d1c1a; --muted: #6b6760;
+  --card: #fff; --line: #e6e2da; --accent: #3a5a8c;
+  --mark: #ffe58a; --error: #c0392b;
 
   /* type scale (rem) */
   --t-xs: .8rem; --t-sm: .9rem; --t-md: 1rem; --t-lg: 1.25rem; --t-xl: 1.6rem; --t-2xl: 2rem;
@@ -26,9 +22,9 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #141513; --fg: #ebe8e2; --muted: #9a958c;
-    --card: #1f201d; --line: #2e2f2a; --accent: #5cc2bb;
-    --mark: #6b5a12; --error: #e58071;
+    --bg: #161614; --fg: #ebe8e2; --muted: #9a958c;
+    --card: #1f1e1b; --line: #2e2c28; --accent: #8fb0e3;
+    --mark: #6b5a12; --error: #e07b6f;
   }
 }
 
@@ -55,15 +51,7 @@ header.top {
   position: sticky; top: 0; z-index: 10;
 }
 .brand {
-  display: inline-flex; align-items: baseline; gap: .4em;
-  font-family: var(--serif); font-weight: 600; font-size: var(--t-xl);
-  letter-spacing: .005em; color: var(--fg); line-height: 1;
-}
-/* A small teal keystone before the wordmark — arkw's mark. */
-.brand::before {
-  content: ""; align-self: center;
-  width: .5em; height: .5em; border-radius: 1px;
-  background: var(--accent); transform: rotate(45deg);
+  font-weight: 700; letter-spacing: .04em; color: var(--fg); font-size: var(--t-lg);
 }
 .brand:hover { text-decoration: none; color: var(--accent); }
 form.search { flex: 1; max-width: 32rem; }
@@ -79,8 +67,8 @@ form.search input:hover { border-color: var(--muted); }
 main { max-width: var(--measure-wide); margin: 0 auto; padding: var(--s-6); }
 main > p, main > h1 + p.note { max-width: var(--measure-prose); }
 
-h1 { font-family: var(--serif); font-size: var(--t-2xl); font-weight: 600; margin: 0 0 var(--s-4); letter-spacing: -.005em; }
-h1 small { font-family: system-ui, sans-serif; color: var(--muted); font-weight: 400; font-size: var(--t-md); }
+h1 { font-size: var(--t-2xl); font-weight: 700; margin: 0 0 var(--s-4); letter-spacing: -.01em; }
+h1 small { color: var(--muted); font-weight: 400; font-size: var(--t-md); }
 h2 { font-size: var(--t-lg); font-weight: 600; }
 
 .empty, .note { color: var(--muted); }
@@ -90,15 +78,6 @@ h2 { font-size: var(--t-lg); font-weight: 600; }
 section.hero {
   text-align: center; padding: var(--s-12) var(--s-4) var(--s-8);
   max-width: var(--measure-prose); margin: 0 auto;
-}
-.hero-brand {
-  display: inline-flex; align-items: center; justify-content: center; gap: .45em;
-  font-family: var(--serif); font-weight: 600; font-size: var(--t-2xl);
-  color: var(--fg); margin: 0 0 var(--s-1); line-height: 1;
-}
-.hero-brand::before {
-  content: ""; width: .5em; height: .5em; border-radius: 2px;
-  background: var(--accent); transform: rotate(45deg);
 }
 .hero-sub { color: var(--muted); font-size: var(--t-sm); margin: 0 0 var(--s-3); letter-spacing: .02em; }
 form.hero-search { display: flex; gap: var(--s-2); }
@@ -120,7 +99,7 @@ form.hero-search button:hover { filter: brightness(1.08); }
 /* ── home: category shelves ─────────────────────────────────────────────── */
 section.shelf { margin-bottom: var(--s-8); }
 .shelf-head {
-  font-family: var(--serif); font-size: var(--t-lg); font-weight: 600; margin: 0 0 var(--s-3);
+  font-size: var(--t-lg); font-weight: 600; margin: 0 0 var(--s-3);
   padding-bottom: var(--s-2); border-bottom: 1px solid var(--line);
 }
 .shelf-head small {

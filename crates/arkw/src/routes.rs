@@ -721,7 +721,7 @@ fn run_search(res: &mut SearchResults, books: Vec<Arc<Book>>) {
     }
 }
 
-/// The keystone favicon, as SVG, for both `/_arkw/favicon.svg` and the
+/// The favicon (a neutral document tile), as SVG, for both `/_arkw/favicon.svg` and the
 /// browser's default `/favicon.ico` probe.
 async fn favicon() -> impl IntoResponse {
     (

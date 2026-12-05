@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0 — 2026-12-05
+
+Home-page refinements.
+
+- **Gallery view** on the library front page, alongside the list: a
+  List / Gallery toggle in the filters lays the same book cards out as tiles
+  in a responsive grid. The choice rides along with the category and language
+  filters; `?view=gallery` (list stays the default).
+- **One "Other" shelf.** Books carrying an explicit `_category:other` tag no
+  longer form a second shelf separate from the untagged books — both collapse
+  into a single "Other" bucket that the `?category=other` filter matches.
+- **Shelf order puts the wiki family first**, Wikipedia leading (Wikipedia,
+  Wikisource, Wikibooks, Wikiquote, Wikivoyage, Wikinews, Wikispecies,
+  Wiktionary), then the other collections alphabetically, then "Other" last.
+  The category chips follow the same order.
+
 ## 1.0.0 — 2026-12-05
 
 The first stable release: a drop-in replacement for `kiwix-serve`, with its

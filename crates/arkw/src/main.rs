@@ -46,6 +46,10 @@ struct Args {
     /// inotify misses events.
     #[arg(long, env = "ARKW_RESCAN_SECS", default_value_t = 60)]
     rescan_secs: u64,
+    /// Most archive reads to run at once. Each reads a whole entry into memory,
+    /// so this caps peak memory under load; raise it if you have the RAM.
+    #[arg(long, env = "ARKW_MAX_CONCURRENT_READS", default_value_t = 128)]
+    max_concurrent_reads: usize,
 }
 
 #[tokio::main]
@@ -56,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let args = Args::parse();
+    routes::set_read_limit(args.max_concurrent_reads);
 
     // Initial scan before binding, so the first request already sees the books.
     let lib: library::LibraryHandle = Arc::new(ArcSwap::from_pointee(library::Library::default()));

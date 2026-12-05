@@ -101,10 +101,34 @@ fn find_book(state: &AppState, id: &str) -> AppResult<Arc<Book>> {
         .ok_or_else(|| AppError::NotFound(format!("No book named “{id}” in the library.")))
 }
 
-/// Run blocking archive work off the async runtime.
+/// Caps how many archive reads run at once. Each one reads a whole entry into
+/// memory (a video can be large), so without a ceiling a flood of concurrent
+/// large-entry requests could exhaust RAM well before the blocking pool's 512
+/// threads do. A generous default; the operator tunes it for their archives
+/// and memory (`--max-concurrent-reads`).
+const DEFAULT_MAX_CONCURRENT_READS: usize = 128;
+static READ_LIMIT: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+
+/// Set the concurrent-read ceiling. Call once at startup, before serving; a
+/// later call is ignored (the first wins).
+pub fn set_read_limit(n: usize) {
+    let _ = READ_LIMIT.set(tokio::sync::Semaphore::new(n.max(1)));
+}
+
+fn read_limit() -> &'static tokio::sync::Semaphore {
+    READ_LIMIT.get_or_init(|| tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_READS))
+}
+
+/// Run blocking archive work off the async runtime, under the concurrent-read
+/// ceiling. The permit is held for the read's whole duration, so excess
+/// requests wait their turn rather than all allocating at once.
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> AppResult<T> + Send + 'static,
 ) -> AppResult<T> {
+    let _permit = read_limit()
+        .acquire()
+        .await
+        .map_err(|e| AppError::Internal(format!("read limiter closed: {e}")))?;
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| AppError::Internal(format!("task failed: {e}")))?

@@ -41,11 +41,23 @@ is not sampling. Run: `cargo kani -p arkw`. Harnesses live next to the code
 
 | harness | property | file |
 |---|---|---|
-| `range_is_always_in_bounds` | for any `Range` header (≤10 bytes) and any body length, `Partial(s,e)` ⇒ `s ≤ e < len`, so the slice can't panic | routes.rs |
-| `external_url_is_a_valid_header` | any decoded path (≤6 B) + query (≤2 B) → the redirect target starts `https://` and is visible ASCII only: no CR/LF injection, no `Redirect::to` panic | routes.rs |
-| `content_url_is_a_valid_header` | any book name + entry path → `/content/…`, visible ASCII only | routes.rs |
-| `back_is_always_local` | any `back` → a local path (`/`, never `//` or `/\`, no controls): the theme switch can't be an open redirect | theme.rs |
-| `theme_injection_preserves_the_page` | any page (≤9 B), any theme → no panic; the output is the page with one block inserted (or unchanged in light mode) | views.rs |
+| `range_bounds_are_always_in_bounds` ✅ | for **every** start/end/length (all of `usize`, no bound), `Partial(s,e)` ⇒ `s ≤ e < len`, so the slice can't panic | routes.rs |
+| `external_url_is_a_valid_header` ⏳ | any decoded path (≤6 B) + query (≤2 B) → the redirect target starts `https://` and is visible ASCII only: no CR/LF injection, no `Redirect::to` panic | routes.rs |
+| `content_url_is_a_valid_header` ⏳ | any book name + entry path → `/content/…`, visible ASCII only | routes.rs |
+| `back_is_always_local` ✅ | any `back` → a local path (`/`, never `//` or `/\`, no controls): the theme switch can't be an open redirect | theme.rs |
+| `light_theme_is_a_no_op` ✅ | any page: light mode returns it byte-for-byte | views.rs |
+| `insertion_preserves_the_page` ⏳ | any page (≤8 B) + snippet (≤3 B): output = `page[..p] ++ snippet ++ page[p..]` with `p` = last `</body>` per an independent spec | views.rs |
+
+✅ = verified. ⏳ = written, needs more than 3 GB of RAM at these bounds
+(runs are capped to 3 GB / one core so they don't take the workstation down;
+see below). The first "range proof FAILED" was CBMC running **out of memory**,
+not a counterexample.
+
+Run them capped:
+```
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=0 -p CPUQuota=100% \
+  nice -n 19 ionice -c3 env CARGO_BUILD_JOBS=2 cargo kani -p arkw --harness <name>
+```
 
 **What "bounded" means.** The bounds are small because model checking is
 exponential in input size. The code under proof has no length-dependent
@@ -104,16 +116,64 @@ Other existing defences:
 - Caps: `?start` ≤ 10 000, `pageLength` clamped, `count` clamped, and
   concurrent archive reads limited (`--max-concurrent-reads`).
 
+## 5b. Denial of service (session 004, later)
+
+- **Query caps.** `/search?pattern=` and `/suggest?term=` are limited to 256
+  characters and rejected with 400 *before* Xapian sees them. Xapian runs
+  without `FLAG_WILDCARD`, so there is no wildcard expansion to blow up.
+- **Search concurrency.** At most one search per CPU. Others wait up to 10 s,
+  then get `503` with `Retry-After: 5`. Searches can't starve pages and media,
+  which are gated by the separate read limit (`--max-concurrent-reads`).
+- **Streaming.** Uncompressed entries of 1 MiB or more (ZIMs store media
+  uncompressed) are streamed from the mmap in 256 KB chunks on blocking
+  threads, with Range support. Memory per request is one chunk instead of the
+  whole file. This closes the old "Range reads load the whole entry" item for
+  media; compressed entries are bounded by the cluster cap below.
+- **Not in arkw:** per-client rate limiting and request timeouts. Behind a
+  proxy every client looks the same to arkw, so that is the proxy's job
+  (nginx `limit_req` on `/search` and `/suggest`, `proxy_read_timeout`).
+
+## 5c. What a hostile ZIM can do, and the guard
+
+| a malicious ZIM could… | guard |
+|---|---|
+| crash the reader with bad offsets | fuzzed (two crashes found and fixed); every file-derived offset uses checked arithmetic (`off`, `slice`, `fits`); regression inputs in `crates/zim/tests/fuzz-regressions` |
+| decompress a tiny cluster to gigabytes ("bomb") | `MAX_CLUSTER_BYTES` = 512 MiB per cluster |
+| fill the cluster cache (64 × 512 MiB = 32 GB) | cache bounded by bytes too (`MAX_CACHE_BYTES` = 256 MiB); a cluster bigger than the budget is served but not cached |
+| carry huge metadata (a 100 MB title) copied into every page | capped at load (`library::cap_metadata`): title 256, other fields 4096, 64 tags; illustrations > 512 KB dropped |
+| exhaust memory with huge entries | media streamed; concurrent reads capped |
+| run scripts on arkw's origin | **open**: same model as kiwix; no secrets or writes to abuse today. Real fix: serve book content from a separate origin |
+| ship a corrupted Xapian index (C++ parses it) | **open**: not fuzzed; arkw only opens indexes from ZIMs you put in the folder |
+
+## 5d. Xapian (the C++ boundary)
+
+The fuzz target `xapian_query` sends any query text (with each stemming
+style arkw uses) through the query parser and matcher on a real index
+(`fixtures/climate.zim`). First run: 2M+ queries, no crash or hang.
+**Caveat:** libxapian is not instrumented, so libFuzzer's coverage guidance
+only sees the Rust side. This is closer to random and mutation testing of
+Xapian than to guided fuzzing. Guided fuzzing would need libxapian rebuilt
+with `-fsanitize=fuzzer-no-link,address`: a heavy build, not done yet.
+
+## 5e. Running it safely
+
+See the README's locked-down `docker run`:
+- `--read-only`, `--cap-drop=ALL`, `no-new-privileges`;
+- memory and pid limits;
+- loopback-only port behind a proxy;
+- the ZIM folder mounted `:ro`;
+- ideally no egress.
+
+Even a hypothetical code-execution bug (the C++ side) then lands in an empty,
+read-only, unprivileged box with nothing to read but your ZIMs.
+
 ## 6. Not covered / open (be honest)
 
 - **Per-book origins.** A malicious ZIM's script runs on arkw's origin (as in
   kiwix). Harmless today (no secrets, no writes); a real fix is a subdomain
   per book or a sandboxed origin.
-- **Decompression bombs.** A crafted ZIM can declare a cluster that
-  decompresses to gigabytes. Reads are capped in count, not size. Fix: a
-  decompressed-size limit in `zim`.
-- **Range reads load the whole entry.** This is a memory cost, not a
-  correctness bug (open since session 003).
+- **Compressed entries are still read whole** (bounded by the 512 MiB
+  cluster cap). Media is streamed (§5b).
 - **The C++ side.** libxapian (via the `xapian-sys` shim) is not fuzzed or
   proven. A malicious ZIM's embedded index reaches it.
 - **Not proven:** the HTTP stack (hyper/axum), TLS (arkw runs behind a

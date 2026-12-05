@@ -20,6 +20,29 @@ restart.
 docker run -d -p 8080:8080 -v /path/to/zims:/zims:ro ghcr.io/alneb/arkw
 ```
 
+For a server, run it locked down. arkw needs nothing beyond reading the ZIMs
+and its port, so take everything else away:
+
+```sh
+docker run -d --name arkw -p 127.0.0.1:8080:8080 \
+  --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+  --memory=1g --pids-limit=256 \
+  -v /path/to/zims:/zims:ro ghcr.io/alneb/arkw
+```
+
+| flag | why |
+|---|---|
+| `--read-only` | arkw writes nothing, so the container's own filesystem can be immutable |
+| `--cap-drop=ALL` | arkw needs no Linux capabilities (it binds port 8080, not 80) |
+| `--security-opt=no-new-privileges` | nothing inside can gain privileges (setuid etc.) |
+| `--memory`, `--pids-limit` | a runaway request or hostile ZIM can't take the host down with it |
+| `-p 127.0.0.1:…` | put a reverse proxy (TLS, rate limits) in front instead of exposing arkw directly |
+| `:ro` on the ZIM mount | arkw only ever reads archives |
+
+arkw also never needs to make outgoing connections. If your setup can block
+egress for the container (a firewall rule, or podman's
+`--network=…` with no route out), do. See [docs/SECURITY.md](docs/SECURITY.md).
+
 **Binary**: download the tarball for your architecture from
 [Releases](https://github.com/alneb/arkw/releases). It is a single static
 executable that runs on any Linux.

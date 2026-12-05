@@ -106,6 +106,7 @@ impl Book {
             illustration: archive.metadata("Illustration_48x48@1"),
         };
         let mut meta = meta;
+        cap_metadata(&mut meta);
         let counts = parse_counter(&archive.metadata_str("Counter").unwrap_or_default());
         meta.article_count = counts.articles;
         meta.media_count = counts.media;
@@ -305,6 +306,49 @@ fn classify(file_name: &str) -> Candidate {
 
 /// kiwix-style date alias: strip a trailing `_YYYY-MM` (or `_YYYY-MM-DD`).
 /// Returns `None` when the name carries no such suffix.
+/// Metadata comes from the (untrusted) ZIM and is copied into every page
+/// that lists the book: cap it, so a hostile file can't make each library
+/// page render megabytes. Generous for real ZIMs (titles are ~30 chars,
+/// descriptions ≤ 80 by the openZIM spec, long descriptions ≤ 4000).
+fn cap_metadata(m: &mut BookMeta) {
+    fn cap(s: &mut String, max: usize) {
+        if s.len() > max {
+            let mut end = max;
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s.truncate(end);
+            s.push('…');
+        }
+    }
+    cap(&mut m.title, 256);
+    for o in [
+        &mut m.description,
+        &mut m.language,
+        &mut m.creator,
+        &mut m.date,
+        &mut m.name,
+        &mut m.publisher,
+        &mut m.flavour,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        cap(o, 4096);
+    }
+    m.tags.truncate(64);
+    for t in &mut m.tags {
+        cap(t, 256);
+    }
+    // A 48x48 PNG is a few KB; anything huge is not a real icon.
+    if m.illustration
+        .as_ref()
+        .is_some_and(|i| i.len() > 512 * 1024)
+    {
+        m.illustration = None;
+    }
+}
+
 pub fn date_alias(name: &str) -> Option<&str> {
     let (base, tail) = name.rsplit_once('_')?;
     let b = tail.as_bytes();

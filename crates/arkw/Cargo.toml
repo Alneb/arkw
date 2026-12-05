@@ -26,6 +26,7 @@ form_urlencoded.workspace = true
 unicode-normalization.workspace = true
 mimalloc.workspace = true
 anyhow.workspace = true
+futures-util.workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

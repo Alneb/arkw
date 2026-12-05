@@ -78,12 +78,18 @@ fn book_theme_style(theme: Theme) -> Option<String> {
 /// (or appended if there is none). This is the ONLY change arkw makes to a
 /// book's HTML — the bar lives in the viewer page around it, so it can never
 /// cover the book's own layout (e.g. a site's fixed header).
-pub fn inject_book_theme(mut body: Vec<u8>, theme: Theme) -> Vec<u8> {
+pub fn inject_book_theme(body: Vec<u8>, theme: Theme) -> Vec<u8> {
     let Some(css) = book_theme_style(theme) else {
         return body;
     };
     let snippet = format!("<style id=\"__arkw_theme\">{css}</style>");
-    let snippet = snippet.as_bytes();
+    insert_before_body(body, snippet.as_bytes())
+}
+
+/// Insert `snippet` before the last `</body>` (case-insensitive), or append
+/// it if there is none. Proven (`proofs::insertion_preserves_the_page`): never
+/// panics, and the page's own bytes stay intact and in order.
+fn insert_before_body(mut body: Vec<u8>, snippet: &[u8]) -> Vec<u8> {
     // Find the last `</body>` case-insensitively by scanning the raw bytes —
     // no full lowercased copy of the page. `rposition` over `windows` searches
     // from the end, so it stops at the trailing tag after reading little.
@@ -667,28 +673,44 @@ fn human_size(n: u64) -> String {
 mod proofs {
     use super::*;
 
+    /// For ANY page (≤8 bytes) and ANY snippet (≤3 bytes): no panic, and the
+    /// output is the page with exactly the snippet inserted at one place —
+    /// the book's own bytes are never altered or reordered. (The real snippet
+    /// is the theme CSS; its content does not change this property.)
     #[kani::proof]
-    #[kani::unwind(9)]
-    fn theme_injection_preserves_the_page() {
-        let buf: [u8; 6] = kani::any();
-        let len: usize = kani::any();
-        kani::assume(len <= buf.len());
-        let input = buf[..len].to_vec();
-        let theme = match kani::any::<u8>() % 3 {
-            0 => Theme::Light,
-            1 => Theme::Dark,
-            _ => Theme::Auto,
-        };
-        let out = inject_book_theme(input.clone(), theme);
-        let added = out.len() - input.len();
-        // The first position where they differ is where the block went in;
-        // everything before and after it is the original page, in order.
-        let pos = (0..input.len())
-            .find(|&i| out[i] != input[i])
-            .unwrap_or(input.len());
-        assert!(out[..pos] == input[..pos]);
-        assert!(out[pos + added..] == input[pos..]);
-        assert!((theme == Theme::Light) == (added == 0));
+    #[kani::unwind(10)]
+    fn insertion_preserves_the_page() {
+        let (pb, sb): ([u8; 8], [u8; 3]) = (kani::any(), kani::any());
+        let (pl, sl): (usize, usize) = (kani::any(), kani::any());
+        kani::assume(pl <= 8 && sl <= 3);
+        let (page, snip) = (&pb[..pl], &sb[..sl]);
+        let out = insert_before_body(page.to_vec(), snip);
+        // The specification, written independently of the implementation:
+        // the cut is at the LAST case-insensitive `</body>`, else at the end.
+        let mut p = page.len();
+        let mut i = page.len();
+        while i >= 7 {
+            i -= 1;
+            let st = i + 1 - 7;
+            if page[st..st + 7].eq_ignore_ascii_case(b"</body>") {
+                p = st;
+                break;
+            }
+        }
+        assert!(out.len() == page.len() + snip.len());
+        assert!(out[..p] == page[..p]);
+        assert!(out[p..p + snip.len()] == *snip);
+        assert!(out[p + snip.len()..] == page[p..]);
+    }
+
+    /// Light mode leaves the page untouched.
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn light_theme_is_a_no_op() {
+        let b: [u8; 8] = kani::any();
+        let l: usize = kani::any();
+        kani::assume(l <= 8);
+        assert!(inject_book_theme(b[..l].to_vec(), Theme::Light) == b[..l]);
     }
 }
 

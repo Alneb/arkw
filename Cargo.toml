@@ -10,6 +10,7 @@ repository = "https://github.com/alneb/arkw"
 rust-version = "1.80"
 
 [workspace.dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 zim = { path = "crates/zim" }
 xapian-sys = { path = "crates/xapian-sys" }
 memmap2 = "0.9"

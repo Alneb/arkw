@@ -341,6 +341,18 @@ impl Archive {
         self.cluster_blob(cluster, blob)
     }
 
+    /// `len` bytes of the file at `offset` (from [`direct_access`]), or `None`
+    /// if that range isn't inside the file — checked, never a panic. Lets the
+    /// server stream a large uncompressed entry in chunks instead of copying
+    /// it whole.
+    ///
+    /// [`direct_access`]: Self::direct_access
+    pub fn raw_range(&self, offset: u64, len: u64) -> Option<&[u8]> {
+        let start = usize::try_from(offset).ok()?;
+        let end = start.checked_add(usize::try_from(len).ok()?)?;
+        self.mmap.get(start..end)
+    }
+
     /// If a content entry's cluster is stored uncompressed, return the absolute
     /// byte range of its blob within the file. `None` for compressed clusters.
     /// Used to open the embedded Xapian index without extracting it.
@@ -489,8 +501,8 @@ impl Archive {
             "cluster extends past the file or overlaps the next",
         ))?;
         let out = match comp {
-            4 => liblzma::decode_all(src)?,
-            5 => zstd::stream::decode_all(src)?,
+            4 => bounded_decode(liblzma::read::XzDecoder::new(src))?,
+            5 => bounded_decode(zstd::stream::read::Decoder::with_buffer(src)?)?,
             other => return Err(Error::Compression(other)),
         };
         let arc = std::sync::Arc::new(out);
@@ -579,6 +591,22 @@ fn cstr(b: &[u8], at: usize) -> Result<(String, usize)> {
     ))
 }
 
+/// The most a single cluster may decompress to. Real ZIM clusters are a few
+/// MB (libzim's default target is 2 MB); a crafted one could otherwise expand
+/// to gigabytes from a few KB (a "decompression bomb") and exhaust memory.
+const MAX_CLUSTER_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Read a decoder to the end, refusing to go past `MAX_CLUSTER_BYTES`.
+fn bounded_decode(r: impl std::io::Read) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    r.take(MAX_CLUSTER_BYTES + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > MAX_CLUSTER_BYTES {
+        return Err(Error::Malformed("cluster decompresses past the size limit"));
+    }
+    Ok(out)
+}
+
 /// `a + b` for file-derived offsets: an error, never a wrap or a panic.
 fn off(a: usize, b: usize) -> Result<usize> {
     a.checked_add(b).ok_or(Error::Malformed("offset overflow"))
@@ -615,14 +643,22 @@ fn u32le_checked(b: &[u8], at: usize) -> Result<u32> {
 /// serving is overwhelmingly reads of a working set that fits.
 struct ClusterCache {
     cap: usize,
+    /// Total decompressed bytes held. Bounded by `MAX_CACHE_BYTES` as well as
+    /// by count: 64 slots of attacker-sized clusters (each up to
+    /// `MAX_CLUSTER_BYTES`) would otherwise be 32 GB from one hostile ZIM.
+    bytes: usize,
     map: std::collections::HashMap<u32, std::sync::Arc<Vec<u8>>>,
     order: std::collections::VecDeque<u32>,
 }
+
+/// The most decompressed data one archive's cluster cache may hold.
+const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
 
 impl ClusterCache {
     fn new(cap: usize) -> Self {
         ClusterCache {
             cap,
+            bytes: 0,
             map: std::collections::HashMap::new(),
             order: Default::default(),
         }
@@ -634,11 +670,20 @@ impl ClusterCache {
         if self.map.contains_key(&k) {
             return;
         }
-        if self.order.len() >= self.cap {
-            if let Some(old) = self.order.pop_front() {
-                self.map.remove(&old);
+        // A cluster bigger than the whole budget is served but never cached.
+        if v.len() > MAX_CACHE_BYTES {
+            return;
+        }
+        // Evict oldest until both the count and the byte budget fit.
+        while self.order.len() >= self.cap || self.bytes + v.len() > MAX_CACHE_BYTES {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = self.map.remove(&old) {
+                self.bytes -= gone.len();
             }
         }
+        self.bytes += v.len();
         self.order.push_back(k);
         self.map.insert(k, v);
     }

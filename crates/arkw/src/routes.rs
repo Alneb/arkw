@@ -140,6 +140,39 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
     resp
 }
 
+// ── denial-of-service limits ───────────────────────────────────────────────
+
+/// Longest search pattern / suggestion term accepted, in characters. Real
+/// queries are short; this bounds the work handed to Xapian's C++ parser.
+const MAX_QUERY_CHARS: usize = 256;
+
+/// Reject an over-long query before it reaches Xapian.
+fn check_query_len(q: &str) -> AppResult<()> {
+    if q.chars().count() > MAX_QUERY_CHARS {
+        return Err(AppError::BadRequest(format!(
+            "The search is too long (over {MAX_QUERY_CHARS} characters)."
+        )));
+    }
+    Ok(())
+}
+
+/// Searches running at once: one per CPU (they are CPU-bound in Xapian).
+/// Extra ones wait up to `SEARCH_WAIT`, then get 503 — so a flood of searches
+/// can't starve pages and media, which use the separate read limit.
+static SEARCH_SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+const SEARCH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn search_permit() -> AppResult<tokio::sync::SemaphorePermit<'static>> {
+    let slots = SEARCH_SLOTS.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(2, |n| n.get());
+        tokio::sync::Semaphore::new(n.max(2))
+    });
+    match tokio::time::timeout(SEARCH_WAIT, slots.acquire()).await {
+        Ok(Ok(p)) => Ok(p),
+        _ => Err(AppError::Busy),
+    }
+}
+
 // ── errors ─────────────────────────────────────────────────────────────────
 
 /// Every handler failure maps to one of these; rendering lives in one place.
@@ -148,13 +181,29 @@ pub enum AppError {
     NotFound(String),
     BadRequest(String),
     Internal(String),
+    /// Too much work queued (searches): 503 + Retry-After, never a pile-up.
+    Busy,
 }
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        if let AppError::Busy = self {
+            let mut r = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                views::error_page(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The server is busy with other searches. Try again in a moment.",
+                ),
+            )
+                .into_response();
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            return r;
+        }
         let (status, msg) = match self {
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m),
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+            AppError::Busy => unreachable!("handled above"),
             AppError::Internal(m) => {
                 tracing::error!("internal error: {m}");
                 (
@@ -572,6 +621,22 @@ async fn serve_entry(
             return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
         }
         let mime = content_type(raw_mime);
+        if !is_html {
+            // Large and stored uncompressed (media): stream it from the file.
+            if let Ok(Some(da)) = book.archive.direct_access(&entry) {
+                if da.len >= STREAM_MIN {
+                    let range = range.as_deref();
+                    return Ok(streamed_response(
+                        book.clone(),
+                        da.offset,
+                        da.len,
+                        range,
+                        mime,
+                        etag,
+                    ));
+                }
+            }
+        }
         let mut body = book
             .archive
             .read_blob(&entry)
@@ -653,11 +718,31 @@ fn parse_range(header: Option<&str>, len: usize) -> RangeSpec {
         return RangeSpec::Full;
     };
     let (a, b) = (a.trim(), b.trim());
-    let range = match (a.parse::<usize>(), b.parse::<usize>()) {
-        (Ok(start), Ok(end)) => (start, end.min(len.saturating_sub(1))),
-        (Ok(start), Err(_)) if b.is_empty() => (start, len.saturating_sub(1)),
+    range_bounds(
+        a.parse().ok(),
+        a.is_empty(),
+        b.parse().ok(),
+        b.is_empty(),
+        len,
+    )
+}
+
+/// The arithmetic of a single `bytes=a-b` range, given the parsed numbers
+/// (`None` = not a number; `*_empty` = the side was blank). Split out so the
+/// bounds property is proven for EVERY pair of numbers and every length
+/// (`proofs::range_bounds_are_always_in_bounds`).
+fn range_bounds(
+    start: Option<usize>,
+    a_empty: bool,
+    end: Option<usize>,
+    b_empty: bool,
+    len: usize,
+) -> RangeSpec {
+    let range = match (start, end) {
+        (Some(start), Some(end)) => (start, end.min(len.saturating_sub(1))),
+        (Some(start), None) if b_empty => (start, len.saturating_sub(1)),
         // `bytes=-N`: the last N bytes.
-        (Err(_), Ok(n)) if a.is_empty() => {
+        (None, Some(n)) if a_empty => {
             if n == 0 {
                 return RangeSpec::Unsatisfiable;
             }
@@ -670,6 +755,100 @@ fn parse_range(header: Option<&str>, len: usize) -> RangeSpec {
     } else {
         RangeSpec::Partial(range.0, range.1)
     }
+}
+
+/// Entries at least this large, stored uncompressed (ZIMs store media that
+/// way), are streamed from the file instead of copied into memory whole: a
+/// few concurrent requests for a 2 GB video must not cost gigabytes of RAM.
+const STREAM_MIN: u64 = 1024 * 1024;
+/// Bytes per streamed chunk — the most one streaming request holds at a time.
+const STREAM_CHUNK: u64 = 256 * 1024;
+
+/// A streamed response for the file range `[offset, offset+len)`, honouring
+/// a single `Range` like [`ranged_response`]. Each chunk is copied out of the
+/// mmap on a blocking thread, so a cold read from a slow disk never stalls
+/// the async runtime.
+fn streamed_response(
+    book: Arc<Book>,
+    offset: u64,
+    len: u64,
+    range: Option<&str>,
+    mime: String,
+    etag: String,
+) -> Response {
+    let total = len as usize;
+    let (status, start, end_incl) = match parse_range(range, total) {
+        RangeSpec::Full => (StatusCode::OK, 0, len.saturating_sub(1)),
+        RangeSpec::Partial(s, e) => (StatusCode::PARTIAL_CONTENT, s as u64, e as u64),
+        RangeSpec::Unsatisfiable => {
+            let mut r = Response::new(Body::empty());
+            *r.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+            r.headers_mut().insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes */{len}")).expect("ascii"),
+            );
+            return r;
+        }
+    };
+    let (from, to) = (offset + start, offset + end_incl + 1); // absolute, exclusive end
+    let chunks = futures_util::stream::unfold(from, move |pos| {
+        let book = book.clone();
+        async move {
+            if pos >= to {
+                return None;
+            }
+            let n = (to - pos).min(STREAM_CHUNK);
+            let chunk = tokio::task::spawn_blocking(move || {
+                book.archive
+                    .raw_range(pos, n)
+                    .map(axum::body::Bytes::copy_from_slice)
+            })
+            .await;
+            Some(match chunk {
+                Ok(Some(b)) => (Ok(b), pos + n),
+                // Unreachable for a range direct_access returned; end the body
+                // with an error rather than send wrong bytes.
+                _ => (Err(std::io::Error::other("archive read failed")), to),
+            })
+        }
+    });
+    let mut resp = Response::new(Body::from_stream(chunks));
+    *resp.status_mut() = status;
+    let h = resp.headers_mut();
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from(end_incl + 1 - start),
+    );
+    if status == StatusCode::PARTIAL_CONTENT {
+        h.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{end_incl}/{len}")).expect("ascii"),
+        );
+    }
+    entry_headers(h, &mime, &etag);
+    resp
+}
+
+/// Headers every served entry carries (buffered or streamed).
+fn entry_headers(h: &mut HeaderMap, mime: &str, etag: &str) {
+    if let Ok(v) = HeaderValue::from_str(mime) {
+        h.insert(header::CONTENT_TYPE, v);
+    }
+    h.insert(header::ETAG, HeaderValue::from_str(etag).expect("ascii"));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    // Archive bytes are untrusted and served same-origin: honour the stored
+    // MIME type exactly, never let the browser sniff an asset into something
+    // executable.
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    // Revalidate hourly: the URL may point at a newer archive after an update,
+    // but the ETag makes revalidation a cheap 304.
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
+    );
 }
 
 fn ranged_response(body: Vec<u8>, range: Option<&str>, mime: String, etag: String) -> Response {
@@ -695,25 +874,7 @@ fn ranged_response(body: Vec<u8>, range: Option<&str>, mime: String, etag: Strin
             return r;
         }
     };
-    let h = resp.headers_mut();
-    if let Ok(v) = HeaderValue::from_str(&mime) {
-        h.insert(header::CONTENT_TYPE, v);
-    }
-    h.insert(header::ETAG, HeaderValue::from_str(&etag).expect("ascii"));
-    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    // Archive bytes are untrusted and served same-origin: honour the stored
-    // MIME type exactly, never let the browser sniff an asset into something
-    // executable.
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    // Revalidate hourly: the URL may point at a newer archive after an update,
-    // but the ETag makes revalidation a cheap 304.
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=3600"),
-    );
+    entry_headers(resp.headers_mut(), &mime, &etag);
     resp
 }
 
@@ -783,7 +944,9 @@ async fn suggest(
         .ok_or_else(|| AppError::BadRequest("Missing ?content=<book>.".into()))?;
     let term = q.term.unwrap_or_default();
     let count = q.count.unwrap_or(10).clamp(1, 50);
+    check_query_len(&term)?;
     let book = find_book(&state, &id)?;
+    let _slot = search_permit().await?;
     blocking(move || {
         let mut out: Vec<Suggestion> = title_matches(&book, &term, count)
             .into_iter()
@@ -944,8 +1107,10 @@ async fn search(State(state): State<AppState>, RawQuery(raw): RawQuery) -> AppRe
         title_groups: Vec::new(),
         errors: Vec::new(),
     };
+    check_query_len(&res.pattern)?;
     if !res.pattern.is_empty() {
         let books = sel.books;
+        let _slot = search_permit().await?;
         res = blocking(move || {
             run_search(&mut res, books);
             Ok(res)
@@ -1114,25 +1279,28 @@ async fn illustration(
 mod proofs {
     use super::*;
 
-    /// Any UTF-8 string of up to N bytes (every byte value, every length).
+    /// Any ASCII string of up to N bytes — every control character, space,
+    /// quote and separator included. Non-ASCII needs no proof here: the
+    /// encoder always percent-encodes it (percent-encoding's contract), and
+    /// skipping UTF-8 validation keeps the proof within a few GB of RAM.
     fn any_str<const N: usize>(buf: &mut [u8; N]) -> Option<&str> {
         *buf = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= N);
+        kani::assume(buf[..len].is_ascii());
         core::str::from_utf8(&buf[..len]).ok()
     }
 
     /// A byte range served from a body of ANY length is always inside it:
-    /// `Partial(s, e)` implies `s <= e < len`, so the slice can't panic.
+    /// `Partial(s, e)` implies `s <= e < len`, so the slice can't panic. For
+    /// EVERY start/end/len (all of usize — no bound); the header text only
+    /// decides which numbers arrive here.
     #[kani::proof]
-    #[kani::unwind(10)]
-    fn range_is_always_in_bounds() {
-        let mut b = [0u8; 8];
+    fn range_bounds_are_always_in_bounds() {
         let len: usize = kani::any();
-        if let Some(h) = any_str(&mut b) {
-            if let RangeSpec::Partial(s, e) = parse_range(Some(h), len) {
-                assert!(s <= e && e < len);
-            }
+        let r = range_bounds(kani::any(), kani::any(), kani::any(), kani::any(), len);
+        if let RangeSpec::Partial(s, e) = r {
+            assert!(s <= e && e < len);
         }
     }
 
@@ -1649,6 +1817,74 @@ mod http_tests {
 
     /// Public openzim fixture (fetch-test-zims.sh): a modern Wikipedia ZIM
     /// whose index holds bare stems — the style most real ZIMs use.
+    #[tokio::test]
+    async fn large_uncompressed_entries_are_streamed() {
+        let Some(app) = app_with("climate.zim", "climate") else {
+            return;
+        };
+        // The embedded Xapian index: uncompressed and > 1 MiB, so it takes
+        // the streaming path. Its bytes must match the file exactly.
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/climate.zim");
+        let a = zim::Archive::open(path).unwrap();
+        let e = a
+            .resolve(a.entry_by_path(b'X', "fulltext/xapian").unwrap())
+            .unwrap();
+        let da = a.direct_access(&e).unwrap().unwrap();
+        assert!(
+            da.len >= STREAM_MIN,
+            "fixture entry must exercise streaming"
+        );
+        let want = a.raw_range(da.offset, da.len).unwrap();
+
+        let (st, h, body) = get(&app, "/raw/climate/content/X/fulltext/xapian", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_LENGTH], da.len.to_string().as_str());
+        assert!(body == want, "streamed body == file bytes");
+
+        // A range spanning a chunk boundary.
+        let (s0, s1) = (STREAM_CHUNK - 10, STREAM_CHUNK + 9);
+        let (st, h, part) = get(
+            &app,
+            "/raw/climate/content/X/fulltext/xapian",
+            Some(("range", &format!("bytes={s0}-{s1}"))),
+        )
+        .await;
+        assert_eq!(st, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            h[header::CONTENT_RANGE],
+            format!("bytes {s0}-{s1}/{}", da.len).as_str()
+        );
+        assert!(part == want[s0 as usize..=s1 as usize]);
+        let (st, _, _) = get(
+            &app,
+            "/raw/climate/content/X/fulltext/xapian",
+            Some(("range", &format!("bytes={}-", da.len + 5))),
+        )
+        .await;
+        assert_eq!(st, StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+
+    #[tokio::test]
+    async fn search_limits() {
+        let Some(app) = app_with("climate.zim", "climate") else {
+            return;
+        };
+        let long = "a".repeat(MAX_QUERY_CHARS + 1);
+        let (st, _, _) = get(&app, &format!("/search?pattern={long}"), None).await;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "over-long query never reaches Xapian"
+        );
+        let (st, _, _) = get(&app, &format!("/suggest?content=climate&term={long}"), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let ok = "a".repeat(MAX_QUERY_CHARS);
+        assert_eq!(
+            get(&app, &format!("/search?pattern={ok}"), None).await.0,
+            StatusCode::OK
+        );
+    }
+
     #[tokio::test]
     async fn climate_full_text_search() {
         let Some(app) = app_with("climate.zim", "climate") else {

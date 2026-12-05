@@ -86,6 +86,7 @@ dependencies = [
  "clap",
  "fastrand",
  "form_urlencoded",
+ "futures-util",
  "http-body-util",
  "maud",
  "mimalloc",

@@ -14,10 +14,18 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 zim = { path = "../crates/zim" }
+xapian-sys = { path = "../crates/xapian-sys" }
 
 [[bin]]
 name = "zim_open"
 path = "fuzz_targets/zim_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xapian_query"
+path = "fuzz_targets/xapian_query.rs"
 test = false
 doc = false
 bench = false

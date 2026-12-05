@@ -919,6 +919,7 @@ mod http_tests {
         let (st, h, body) = get(&app, &format!("/content/{BOOK}/index.html"), None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         assert!(body.len() > 1000);
         let etag = h[header::ETAG].to_str().unwrap().to_string();
         let (st, _, _) = get(

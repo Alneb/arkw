@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 — 2026-12-23
 
 **Search** (docs/SEARCH.md has the queries and the before/after)
 - **The page you name comes first.** `climate change` listed the article

@@ -19,6 +19,7 @@ use arc_swap::ArcSwap;
 use zim::Archive;
 
 use crate::fts::{Fts, Unavailable};
+use crate::titles::TitleScan;
 
 /// Shared, atomically swappable pointer to the current library snapshot.
 pub type LibraryHandle = Arc<ArcSwap<Library>>;
@@ -71,6 +72,12 @@ pub struct Book {
     /// The embedded full-text index, opened on the first search (opening is
     /// cheap, but most books are never searched between rescans).
     fts: OnceLock<Option<Fts>>,
+    /// The index of titles alone, opened likewise.
+    title_index: OnceLock<Option<Fts>>,
+    /// All titles, read on first use by books that have no title index.
+    title_scan: OnceLock<TitleScan>,
+    /// Held by the search working in this book (`search::each_book`).
+    pub searching: Arc<tokio::sync::Mutex<()>>,
     fingerprint: Fingerprint,
 }
 
@@ -119,6 +126,9 @@ impl Book {
             meta,
             front: OnceLock::new(),
             fts: OnceLock::new(),
+            title_index: OnceLock::new(),
+            title_scan: OnceLock::new(),
+            searching: Arc::default(),
             fingerprint,
         })
     }
@@ -161,19 +171,37 @@ impl Book {
     /// opened (logged once). Callers fall back to title search.
     pub fn fts(&self) -> Option<&Fts> {
         self.fts
-            .get_or_init(|| match Fts::open(&self.archive, &self.path) {
-                Ok(f) => {
-                    tracing::info!(book = %self.name, docs = f.doc_count,
-                        stemming = ?f.stemming(), "full-text index opened");
-                    Some(f)
-                }
-                Err(Unavailable::NoIndex) => None,
-                Err(e) => {
-                    tracing::warn!(book = %self.name, "{e}; falling back to title search");
-                    None
-                }
-            })
+            .get_or_init(|| self.opened(Fts::open(&self.archive, &self.path), "full-text"))
             .as_ref()
+    }
+
+    /// The index of the book's titles, if it has one.
+    pub fn title_index(&self) -> Option<&Fts> {
+        self.title_index
+            .get_or_init(|| self.opened(Fts::open_titles(&self.archive, &self.path), "title"))
+            .as_ref()
+    }
+
+    /// The book's titles in memory (empty for a very large book).
+    pub fn title_scan(&self) -> &TitleScan {
+        self.title_scan
+            .get_or_init(|| TitleScan::build(&self.archive))
+    }
+
+    /// Log how opening an index went; a book without one is normal.
+    fn opened(&self, index: Result<Fts, Unavailable>, kind: &str) -> Option<Fts> {
+        match index {
+            Ok(f) => {
+                tracing::info!(book = %self.name, docs = f.doc_count,
+                    stemming = ?f.stemming(), "{kind} index opened");
+                Some(f)
+            }
+            Err(Unavailable::NoIndex) => None,
+            Err(e) => {
+                tracing::warn!(book = %self.name, "{kind} index: {e}; searching without it");
+                None
+            }
+        }
     }
 }
 
@@ -247,7 +275,7 @@ impl std::fmt::Display for OpenError {
 }
 
 /// An immutable snapshot of the served books.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Library {
     /// Keyed by book name; BTreeMap so listings are stably sorted.
     books: BTreeMap<String, Arc<Book>>,
@@ -369,17 +397,22 @@ fn is_ym(b: &[u8]) -> bool {
 
 /// Scan `dir` (non-recursively) and build a new snapshot, reusing unchanged
 /// books from `prev`. Never fails as a whole: unreadable or broken archives are
-/// logged and skipped so one bad file cannot take the library down.
+/// logged and skipped so one bad file cannot take the library down. If the
+/// directory itself can't be read (a disk or network hiccup), `prev` stays; one
+/// that reads fine and is empty gives an empty library.
 pub fn scan(dir: &Path, prev: &Library) -> Library {
     let mut books = BTreeMap::new();
-    let entries = match std::fs::read_dir(dir) {
-        Ok(rd) => rd,
+    // Collected first: an error half way through is a partial list, not a short one.
+    let listed = std::fs::read_dir(dir).and_then(|rd| rd.collect::<Result<Vec<_>, _>>());
+    let entries = match listed {
+        Ok(entries) => entries,
         Err(e) => {
-            tracing::error!(dir = %dir.display(), "cannot read ZIM directory: {e}");
-            return Library::default();
+            tracing::error!(dir = %dir.display(), books = prev.len(),
+                "cannot read ZIM directory, keeping the last known list: {e}");
+            return prev.clone();
         }
     };
-    for ent in entries.flatten() {
+    for ent in entries {
         let file_name = ent.file_name();
         let Some(file_name) = file_name.to_str() else {
             continue; // non-UTF-8 names cannot become URL ids
@@ -389,8 +422,19 @@ pub fn scan(dir: &Path, prev: &Library) -> Library {
         };
         let path = ent.path();
         // metadata() follows symlinks, so a symlinked library works too.
-        let Ok(md) = std::fs::metadata(&path) else {
-            continue;
+        let md = match std::fs::metadata(&path) {
+            Ok(md) => md,
+            Err(e) => {
+                // Gone since the listing (or a dangling link) is gone. Any other
+                // error is the hiccup above, for one file.
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::error!(file = %path.display(), "cannot read: {e}");
+                    if let Some(old) = prev.books.get(&name) {
+                        books.insert(name, old.clone());
+                    }
+                }
+                continue;
+            }
         };
         if !md.is_file() {
             continue;
@@ -486,6 +530,31 @@ mod tests {
         assert_eq!(classify(".hidden.zim"), Candidate::Ignore);
         assert_eq!(classify("big.zimaa"), Candidate::Ignore);
         assert_eq!(classify(".zim"), Candidate::Ignore);
+    }
+
+    /// An unreadable folder keeps the last list; an empty one is empty.
+    #[test]
+    fn unreadable_folder_keeps_the_library() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/climate.zim");
+        if !fixture.exists() {
+            eprintln!("skipping: {} absent", fixture.display());
+            return;
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-libraries")
+            .join(format!("scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zim = dir.join("w_en_2026-10.zim");
+        if std::fs::hard_link(&fixture, &zim).is_err() {
+            std::fs::copy(&fixture, &zim).unwrap();
+        }
+        let first = scan(&dir, &Library::default());
+        assert_eq!(first.len(), 1);
+        let kept = scan(&dir.join("not-there"), &first);
+        assert!(kept.get("w_en").is_some(), "books and aliases stay");
+        std::fs::remove_file(&zim).unwrap();
+        assert_eq!(scan(&dir, &kept).len(), 0, "really empty");
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

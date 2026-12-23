@@ -9,7 +9,7 @@ use std::fs::File;
 use std::sync::{Mutex, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
-use xapian_sys::{Database, Stemming};
+use xapian_sys::{Database, Mode, Stemming};
 
 fn db() -> &'static Mutex<Database> {
     static DB: OnceLock<Mutex<Database>> = OnceLock::new();
@@ -34,7 +34,13 @@ fuzz_target!(|data: &[u8]| {
         _ => Stemming::Unprefixed("english"),
     };
     let mut d = db().lock().unwrap();
-    if let Ok(m) = d.search(&q, stem, 0, 10) {
+    let mode = match data[0] / 3 % 4 {
+        0 => Mode::Syntax,
+        1 => Mode::AnyWord,
+        2 => Mode::Typing,
+        _ => Mode::Mark,
+    };
+    if let Ok(m) = d.query(&q, stem, mode, 0, 10, 0) {
         for i in 0..m.len() {
             let _ = m.hit(i);
             let _ = m.snippet("climate change is a change in climate", 200);

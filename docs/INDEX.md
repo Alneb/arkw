@@ -2,6 +2,7 @@
 
 - [DESIGN.md](DESIGN.md) — why arkw exists, the ZIM format as the reader reads
   it, the embedded-Xapian mechanism (de-risked), licensing, deploy.
+- [SEARCH.md](SEARCH.md) — how search ranks, corrects and merges; test queries with before/after, timings, prior art.
 - [UI.md](UI.md) — the UI: the look (and its rejected predecessors), themes incl. dark mode inside books, the book viewer, components.
 - [CHANGELOG.md](CHANGELOG.md) — what each release changed (1.0.0, 0.1.0).
 - [SECURITY.md](SECURITY.md) — threat model; Kani proofs, fuzzing, DoS and hostile-ZIM limits, headers, and what is NOT covered.

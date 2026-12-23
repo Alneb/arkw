@@ -11,7 +11,8 @@ use maud::{html, Markup, PreEscaped, DOCTYPE};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 
 use crate::library::{Book, Library};
-use crate::routes::{book_url, content_url, HomeQuery, SearchResults};
+use crate::routes::{book_url, content_url, HomeQuery};
+use crate::search::SearchResults;
 use crate::theme::{self, RequestCtx, Theme};
 
 pub const STYLE_CSS: &str = include_str!("style.css");
@@ -611,10 +612,23 @@ fn thousands(n: u64) -> String {
     out
 }
 
+/// How many there are, honestly: `about` only where the index estimates.
+fn count_line(r: &SearchResults) -> String {
+    let about = if r.exact { "" } else { "about " };
+    let n = thousands(r.total);
+    if r.start == 0 && !r.more {
+        let s = if r.total == 1 { "" } else { "s" };
+        return format!("{about}{n} result{s}");
+    }
+    let from = u64::from(r.start) + 1;
+    format!(
+        "Results {}–{} of {about}{n}",
+        thousands(from),
+        thousands(from + r.hits.len() as u64 - 1)
+    )
+}
+
 pub fn search(r: &SearchResults) -> Markup {
-    let shown_to = r.start as usize + r.hits.len();
-    // Show which book a hit is from only when several books were searched.
-    let multi = r.multi;
     page(
         &format!("Search: {}", r.pattern),
         HeaderSearch::Refine(r),
@@ -624,76 +638,112 @@ pub fn search(r: &SearchResults) -> Markup {
                     @if r.pattern.is_empty() { "Search" } @else { "“" (r.pattern) "”" }
                 }
                 p.note {
-                    @if !r.hits.is_empty() {
-                        "Results " (r.start + 1) "–" (shown_to) " of about " (r.estimated)
-                    }
+                    @if !r.hits.is_empty() { (count_line(r)) }
                     @if let Some(s) = &r.label {
                         @if !r.hits.is_empty() { " · " }
                         "in " span.scope { (s) }
                         " · " a href=(format!("/search?pattern={}", enc(&r.pattern))) { "Search all books" }
                     }
                 }
+                @if let Some(c) = &r.corrected {
+                    p { "Nothing has “" (r.pattern) "”. These are the results for " strong { (c) } "." }
+                }
+                @if r.any_word {
+                    p { "No page has all of these words. These have some of them." }
+                }
                 // Stacked below the results on narrow screens: a way there
                 // that isn't scrolling past all of them.
-                @if !r.hits.is_empty() && !r.title_groups.is_empty() {
-                    a.jump href="#titles" { "Matching titles ↓" }
+                @if !r.hits.is_empty() && !r.per_book.is_empty() {
+                    a.jump href="#by-book" { "Results by book ↓" }
                 }
             }
             @for e in &r.errors { p.error { (e) } }
-            @if r.pattern.is_empty() {
-                p.empty { "Type something to search for." }
-            } @else if r.hits.is_empty() && r.title_groups.is_empty() {
-                p.empty { "Nothing matched. Try fewer or different words." }
-            }
-            div.results-layout {
-                @if !r.hits.is_empty() {
-                    div.results-main {
-                        ol.results start=(r.start + 1) {
-                            @for h in &r.hits {
-                                li.result {
-                                    @if multi {
-                                        a.from href=(book_url("content", &h.book.name)) {
-                                            @if h.book.meta.illustration.is_some() {
-                                                img src=(book_url("_arkw/illustration", &h.book.name)) alt="" width="16" height="16";
-                                            }
-                                            (h.book.title())
-                                        }
-                                    }
-                                    a.title href=(content_url(&h.book.name, &h.hit.path)) { (h.hit.title) }
-                                    @if let Some(snip) = &h.hit.snippet { p.snippet { (snippet_html(snip)) } }
-                                    p.meta {
-                                        @if let Some(n) = h.hit.word_count { (n) " words · " }
-                                        (h.hit.percent) "% match"
-                                    }
-                                }
-                            }
-                        }
-                        nav.pager {
-                            @if r.start > 0 {
-                                a.btn rel="prev" href=(page_href(r, r.start.saturating_sub(r.page_len))) { "← Previous" }
-                            }
-                            @if (shown_to as u64) < r.estimated && r.hits.len() == r.page_len as usize {
-                                a.btn rel="next" href=(page_href(r, r.start + r.page_len)) { "Next →" }
-                            }
-                        }
-                    }
+            @if !r.slow.is_empty() {
+                p.error {
+                    "No answer in time from " (r.slow.join(", ")) ". "
+                    a href=(page_href(r, r.start)) { "Search again" }
                 }
-                @if !r.title_groups.is_empty() {
-                    aside.titles #titles {
-                        @for g in &r.title_groups {
-                            section.hits {
-                                h2 {
-                                    @if g.has_fts { "Matching titles" } @else { "Titles (no full-text index)" }
-                                    @if multi { small { (g.book.title()) } }
-                                }
-                                ol { @for e in &g.hits { li { a href=(content_url(&g.book.name, &e.path)) { (e.title) } } } }
-                            }
+            }
+            (nothing_found(r))
+            div.results-layout {
+                @if !r.hits.is_empty() || !r.books.is_empty() {
+                    div.results-main { (result_list(r)) }
+                }
+                @if !r.per_book.is_empty() {
+                    aside.titles #by-book {
+                        section.hits {
+                            h2 { "Results by book" }
+                            ol { @for (b, n) in &r.per_book {
+                                li { a href=(one_book_href(r, b)) { (b.title()) small { (thousands(*n)) } } }
+                            } }
                         }
                     }
                 }
             }
         },
     )
+}
+
+/// The line that stands in for an empty list. Not after a failure: then
+/// nobody knows whether there is something.
+fn nothing_found(r: &SearchResults) -> Markup {
+    let answered = r.errors.is_empty() && r.slow.is_empty();
+    html! {
+        @if r.pattern.trim().is_empty() {
+            p.empty { "Type something to search for." }
+        } @else if r.hits.is_empty() && r.start > 0 {
+            p.empty { "No more results. " a href=(page_href(r, 0)) { "Back to the first page" } }
+        } @else if r.hits.is_empty() && r.books.is_empty() && answered {
+            p.empty { "Nothing matched. Try fewer or different words." }
+        }
+    }
+}
+
+fn result_list(r: &SearchResults) -> Markup {
+    html! {
+        @if !r.books.is_empty() {
+            p.found-books {
+                span.note { "Books:" }
+                @for b in &r.books { a.from href=(book_url("viewer", &b.name)) { (book_label(b)) } }
+            }
+        }
+        ol.results start=(r.start + 1) {
+            @for h in &r.hits {
+                li.result {
+                    // Which book, only when several were searched.
+                    @if r.multi {
+                        a.from href=(book_url("content", &h.book.name)) { (book_label(&h.book)) }
+                    }
+                    a.title href=(content_url(&h.book.name, &h.path)) { (h.title) }
+                    @if let Some(s) = &h.snippet { p.snippet { (snippet_html(s)) } }
+                    @if let Some(n) = h.word_count { p.meta { (thousands(n.into())) " words" } }
+                }
+            }
+        }
+        nav.pager {
+            @if r.start > 0 {
+                a.btn rel="prev" href=(page_href(r, r.start.saturating_sub(r.page_len))) { "← Previous" }
+            }
+            @if r.more {
+                a.btn rel="next" href=(page_href(r, r.start + r.page_len)) { "Next →" }
+            }
+        }
+    }
+}
+
+fn book_label(b: &Book) -> Markup {
+    html! {
+        @if b.meta.illustration.is_some() {
+            img src=(book_url("_arkw/illustration", &b.name)) alt="" width="16" height="16";
+        }
+        (b.title())
+    }
+}
+
+/// The same search in one book.
+fn one_book_href(r: &SearchResults, b: &Book) -> String {
+    let q = r.corrected.as_ref().unwrap_or(&r.pattern);
+    format!("/search?pattern={}&books.name={}", enc(q), enc(&b.name))
 }
 
 /// HTML for a snippet: escape the text, then turn Xapian's match markers
@@ -742,6 +792,7 @@ pub fn external_link(url: &str) -> Markup {
 /// `/_arkw/suggest.js`). Progressive: without it the form still submits a full
 /// search. Suggestions are inserted with `textContent` only — a hostile book
 /// title can never become markup. Title picks open in the book frame.
+/// A new letter voids the answers and the selection made for the old text.
 /// `fit` keeps the list above an on-screen keyboard, which CSS cannot see: the
 /// keyboard shrinks only the *visual* viewport.
 pub const SUGGEST_JS: &str = r#"(()=>{
@@ -749,7 +800,7 @@ const inp=document.querySelector('input[data-suggest]');if(!inp)return;
 const book=inp.dataset.suggest,frame=document.getElementById('book');
 const ul=document.createElement('ul');ul.className='suggest';ul.hidden=true;ul.setAttribute('role','listbox');
 inp.after(ul);inp.setAttribute('autocomplete','off');
-let t=0,seq=0,sel=-1,items=[];
+let t=0,seq=0,sel=-1,items=[],ac=null;
 const vv=window.visualViewport;
 const fit=()=>{if(vv&&!ul.hidden)ul.style.maxHeight=Math.max(96,vv.offsetTop+vv.height-ul.getBoundingClientRect().top-8)+'px';};
 if(vv)vv.addEventListener('resize',fit);
@@ -760,10 +811,11 @@ const go=s=>{ul.hidden=true;inp.blur();
 const show=()=>{ul.replaceChildren(...items.map((s,i)=>{const li=document.createElement('li');
  li.textContent=s.label;li.setAttribute('role','option');if(i===sel)li.setAttribute('aria-selected','true');
  li.addEventListener('mousedown',e=>{e.preventDefault();go(s);});return li;}));ul.hidden=!items.length;fit();};
-inp.addEventListener('input',()=>{clearTimeout(t);const q=inp.value.trim();
+inp.addEventListener('input',()=>{clearTimeout(t);const my=++seq,q=inp.value.trim();sel=-1;
+ if(ac)ac.abort();
  if(!q){items=[];show();return;}
- t=setTimeout(async()=>{const my=++seq;
-  try{const r=await fetch('/suggest?content='+encodeURIComponent(book)+'&count=8&term='+encodeURIComponent(q));
+ t=setTimeout(async()=>{ac=new AbortController();
+  try{const r=await fetch('/suggest?content='+encodeURIComponent(book)+'&count=8&term='+encodeURIComponent(q),{signal:ac.signal});
    if(!r.ok||my!==seq||document.activeElement!==inp)return;items=await r.json();sel=-1;show();}catch(e){}},150);});
 inp.addEventListener('keydown',e=>{if(ul.hidden)return;
  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=items.length;

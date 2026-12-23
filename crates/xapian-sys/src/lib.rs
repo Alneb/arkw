@@ -72,10 +72,22 @@ mod ffi {
             query: *const c_char,
             lang: *const c_char,
             style: c_int,
+            mode: c_int,
             first: u32,
             max: u32,
+            check_at_least: u32,
             err: *mut *mut c_char,
         ) -> *mut ArkwMset;
+        pub fn arkw_db_words(
+            db: *const ArkwDb,
+            prefix: *const c_char,
+            min_len: usize,
+            max_len: usize,
+            max: u32,
+            len: *mut usize,
+            err: *mut *mut c_char,
+        ) -> *mut c_char;
+        pub fn arkw_mset_exact(m: *const ArkwMset) -> c_int;
         pub fn arkw_mset_free(m: *mut ArkwMset);
         pub fn arkw_mset_size(m: *const ArkwMset) -> u32;
         pub fn arkw_mset_estimate(m: *const ArkwMset) -> u32;
@@ -206,6 +218,20 @@ impl Database {
         first: u32,
         max: u32,
     ) -> Result<MSet<'_>> {
+        self.query(query, stemming, Mode::Syntax, first, max, 0)
+    }
+
+    /// [`search`](Self::search) with a choice of how the words are read. The
+    /// total is exact when it is below `check_at_least` ([`MSet::exact`]).
+    pub fn query(
+        &mut self,
+        query: &str,
+        stemming: Stemming<'_>,
+        mode: Mode,
+        first: u32,
+        max: u32,
+        check_at_least: u32,
+    ) -> Result<MSet<'_>> {
         let q = CString::new(query)?;
         let (lang, style) = match stemming {
             Stemming::Off => ("", 0),
@@ -220,8 +246,10 @@ impl Database {
                 q.as_ptr(),
                 l.as_ptr(),
                 style,
+                mode as c_int,
                 first,
                 max,
+                check_at_least,
                 &mut err,
             )
         };
@@ -232,6 +260,45 @@ impl Database {
             })
             .ok_or_else(|| take_err(err))
     }
+
+    /// Indexed words starting with `prefix`, `bytes` long, with the number of
+    /// documents each is in. Reads at most `max` terms.
+    pub fn words(
+        &self,
+        prefix: &str,
+        bytes: std::ops::RangeInclusive<usize>,
+        max: u32,
+    ) -> Result<Vec<(String, u32)>> {
+        let p = CString::new(prefix)?;
+        let s = take_string(|len, err| unsafe {
+            ffi::arkw_db_words(
+                self.raw.as_ptr(),
+                p.as_ptr(),
+                *bytes.start(),
+                *bytes.end(),
+                max,
+                len,
+                err,
+            )
+        })?;
+        Ok(s.lines()
+            .filter_map(|l| l.split_once('\t'))
+            .filter_map(|(w, n)| Some((w.to_owned(), n.parse().ok()?)))
+            .collect())
+    }
+}
+
+/// How the words of a query are read. The numbers are the shim's `mode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Query syntax (`AND`, `-word`, `"…"`); every word is required.
+    Syntax = 0,
+    /// Plain words; any of them will do.
+    AnyWord = 1,
+    /// Plain words, all required; the last may be unfinished.
+    Typing = 2,
+    /// Not for finding pages: a query to make [`MSet::snippet`]s with.
+    Mark = 3,
 }
 
 /// How queries against one index are stemmed. The language travels inside
@@ -284,6 +351,11 @@ impl MSet<'_> {
     /// Xapian's estimate of the total number of matches (for "about N results").
     pub fn estimated(&self) -> u32 {
         unsafe { ffi::arkw_mset_estimate(self.raw.as_ptr()) }
+    }
+
+    /// Is [`estimated`](Self::estimated) the true number?
+    pub fn exact(&self) -> bool {
+        unsafe { ffi::arkw_mset_exact(self.raw.as_ptr()) != 0 }
     }
 
     /// Hit `i` (0-based within this page). Panics if `i >= len()`.

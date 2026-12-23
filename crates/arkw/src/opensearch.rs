@@ -7,7 +7,8 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 
-use crate::routes::{content_url, SearchResults};
+use crate::routes::content_url;
+use crate::search::SearchResults;
 use crate::xml::Xml;
 
 const OPENSEARCH_NS: &str = "http://a9.com/-/spec/opensearch/1.1/";
@@ -68,9 +69,9 @@ fn snippet_markup(s: &str) -> String {
 
 /// The RSS 2.0 + OpenSearch results document for `format=xml`.
 ///
-/// Items are the full-text hits of this page. On the first page, books
-/// without a full-text index contribute their title matches too (kiwix would
-/// return nothing for them; arkw's HTML page shows them, so the feed does).
+/// Items are the results of this page, the same ones in the same order as the
+/// HTML page: books without a full-text index are in it by their titles (kiwix
+/// would return nothing for them).
 /// `startIndex` is 1-based, as OpenSearch defines it for responses.
 pub fn results(r: &SearchResults) -> String {
     let enc = |s: &str| utf8_percent_encode(s, NON_ALPHANUMERIC).to_string();
@@ -78,8 +79,6 @@ pub fn results(r: &SearchResults) -> String {
     for (k, v) in &r.select_params {
         query.push_str(&format!("&{}={}", enc(k), enc(v)));
     }
-    let title_only: Vec<_> = r.title_groups.iter().filter(|g| !g.has_fts).collect();
-    let total = r.estimated + title_only.iter().map(|g| g.hits.len() as u64).sum::<u64>();
     let start1 = (r.start + 1).to_string();
     let page_len = r.page_len.to_string();
 
@@ -100,7 +99,7 @@ pub fn results(r: &SearchResults) -> String {
         &[],
         &format!("Search result for {}", r.pattern),
     )
-    .text("opensearch:totalResults", &[], &total.to_string())
+    .text("opensearch:totalResults", &[], &r.total.to_string())
     .text("opensearch:startIndex", &[], &start1)
     .text("opensearch:itemsPerPage", &[], &page_len)
     .empty(
@@ -124,33 +123,26 @@ pub fn results(r: &SearchResults) -> String {
         // Surfaced rather than swallowed: a per-book failure is not fatal.
         x.text("arkw:error", &[("xmlns:arkw", "urn:arkw")], e);
     }
+    for b in &r.slow {
+        let e = format!("{b}: no answer in time");
+        x.text("arkw:error", &[("xmlns:arkw", "urn:arkw")], &e);
+    }
     for h in &r.hits {
-        x.open("item", &[]).text("title", &[], &h.hit.title).text(
+        x.open("item", &[]).text("title", &[], &h.title).text(
             "link",
             &[],
-            &content_url(&h.book.name, &h.hit.path),
+            &content_url(&h.book.name, &h.path),
         );
-        if let Some(s) = &h.hit.snippet {
+        if let Some(s) = &h.snippet {
             x.text("description", &[], &snippet_markup(s));
         }
         x.open("book", &[])
             .text("title", &[], h.book.title())
             .close();
-        if let Some(n) = h.hit.word_count {
+        if let Some(n) = h.word_count {
             x.text("wordCount", &[], &n.to_string());
         }
         x.close();
-    }
-    for g in title_only {
-        for e in &g.hits {
-            x.open("item", &[])
-                .text("title", &[], &e.title)
-                .text("link", &[], &content_url(&g.book.name, &e.path))
-                .open("book", &[])
-                .text("title", &[], g.book.title())
-                .close()
-                .close();
-        }
     }
     x.close().close();
     x.finish()

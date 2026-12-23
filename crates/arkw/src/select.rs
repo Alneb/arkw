@@ -191,7 +191,7 @@ impl BookFilter {
 /// The books a `/search` request covers.
 pub struct Selection {
     pub books: Vec<Arc<Book>>,
-    /// What the user narrowed to, for the page heading: a book name or a
+    /// What the user narrowed to, for the page heading: a book title or a
     /// filter description. `None` = the whole library.
     pub label: Option<String>,
     /// The selection's own query pairs, re-appended to pager links.
@@ -217,14 +217,14 @@ pub fn for_search(lib: &Library, p: &Params) -> Result<Selection, AppError> {
         let b = lib
             .by_uuid(id)
             .ok_or_else(|| AppError::NotFound(format!("No book with id “{id}” in the library.")))?;
-        names.push(b.name.clone());
+        names.push(b.title().to_owned());
         books.push(b);
     }
     for name in p.all("books.name").chain(p.all("content")) {
         let b = lib
             .get(name)
             .ok_or_else(|| AppError::NotFound(format!("No book named “{name}” in the library.")))?;
-        names.push(name.to_owned());
+        names.push(b.title().to_owned());
         books.push(b);
     }
     if !books.is_empty() {

@@ -143,11 +143,15 @@ Books without an illustration get their initial on a plain grey tile.
   blue) + description · facts stacked right-aligned (articles · language ·
   date · size; wrap under the title on phones). Whole row is one link to
   `/viewer/{book}`; hover = light grey row, underlined title.
-- **Search results:** query as the heading, "Results a–b of about N · in
-  <scope>"; hits with a "from <book>" label (icon + title, multi-book only),
-  title, highlighted snippet, words · % match; prev/next bordered buttons.
-  "Matching titles" sit in a sticky side panel on wide screens (≥60rem),
-  stacked below on narrow ones.
+- **Search results:** query as the heading, "N results" or "Results a–b of N ·
+  in <scope>" ("about" only where N is an estimate); one list with the best match
+  first; hits with a "from <book>" label (icon + title, multi-book only), title,
+  highlighted snippet, words; prev/next bordered buttons. Above the list, when
+  they apply: the spelling used instead, books whose own title matches, books
+  that gave no answer. "Results by book" (counts, each a link to the same search
+  in that book) is at the side on wide screens (≥56rem), below on narrow ones
+  with a link to it at the top. No "% match": it compared nothing a reader
+  could use.
 - **Book viewer** (`/viewer/{book}[/{path}]`, kiwix-serve's approach): an
   arkw page with the bar — "arkw" (→ library) / book icon + title (→ its main
   page, in the frame) · "Search <book>…" (`books.name=`) · Random (in the
@@ -231,4 +235,4 @@ planned is covered by the viewer: the book's own main page, under arkw's bar.
 
 _Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05 (gallery view, merged Other bucket, Wikipedia-first shelf order)._
 
-_Updated in [session-005](memory/sessions/session-005-2026-12-23.md) — 2026-12-23 (phones)._
+_Updated in [session-005](memory/sessions/session-005-2026-12-23.md) — 2026-12-23 (phones, search results)._

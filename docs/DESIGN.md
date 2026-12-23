@@ -279,11 +279,14 @@ Uncompressed entries of 1 MiB or more (media) are **streamed** from the mmap in
 
 Title search (`titles_with_prefix`) is a lower-bound binary search over the
 header's title pointer list (sorted by `(namespace, title bytes)`), so it is
-O(log n) dirent reads — fine on a 6M-entry Wikipedia. The index is
-case-sensitive, so `title_matches` tries the term as typed, Capitalized,
-lowercase and UPPERCASE and merges.
+O(log n) dirent reads — fine on a 6M-entry Wikipedia. The list is
+case-sensitive and only finds how a title *starts*; `titles.rs` combines it with
+the title index and ranks what comes back (SEARCH.md).
 
 ### Full-text `/search` (`crates/arkw/src/fts.rs`)
+
+How results are chosen, ordered and shown is in [SEARCH.md](SEARCH.md). This is
+the index underneath.
 
 - **Lazy open.** `Book::fts()` opens `X/fulltext/xapian` in place (fd + offset)
   on the first search of that book and keeps it in a `OnceLock` for the
@@ -303,28 +306,15 @@ lowercase and UPPERCASE and merges.
   Hit data `C/<path>` (or old-style `A/<path>`) has its namespace stripped.
 - **Snippets.** The article HTML is reduced to text by `html_to_text` (drops
   tags; skips `head`/`script`/`style`/`noscript`/`template` bodies and
-  comments; decodes common entities; collapses whitespace). It is capped at
+  comments; decodes common entities; collapses whitespace) without tables and
+  navigation, whose word lists used to win over any sentence. It is capped at
   256 KiB and handed to Xapian's `MSet::snippet` (~300 bytes). Matches come
   back wrapped in control bytes `\x01…\x02`. The view HTML-escapes the
   snippet first, then swaps those bytes for `<mark>…</mark>`, so article text
   can never inject markup. `tidy_snippet` removes zero-width characters and
   variation selectors, which Xapian keeps and which would show as gaps.
-- **Multi-book merge.** For several indexed books, phase 1 asks each for its
-  top `start+pageLength` hits without snippets (no article reads) and merges
-  them with a stable sort on relevance percent. Phase 2 re-queries each book
-  for just the contiguous rank range that landed on the page, with snippets.
-  The range is contiguous because the merge keeps each book's own order. The
-  total shown is the sum of the per-book estimates. kiwix refuses to mix
-  languages in one search; arkw merges anyway, so percent is only roughly
-  comparable across books. Acceptable for a personal library; revisit if it
-  ranks badly.
-- **Title matches too** (first page): up to 5 per indexed book, shown above
-  the full-text hits as a quick jump to a known article, and up to 25 for a
-  book without an index. This matters because the index need not contain
-  title words: fmhy's main page "Welcome to freemediaheckyeah" has no
-  full-text hit for `Welcome`.
-- **Bad query syntax** (e.g. an unbalanced `"`) is shown inline as a per-book
-  error; it is never a 500.
+- **Bad query syntax** (`AND cats`) is searched as plain words; it is never an
+  error page.
 - kiwix's `format=xml` (OpenSearch RSS), `books.id` and multiple
   `books.name` filters are supported (session 002/003).
 - Limits: the pattern is capped at 256 characters, and at most one search
@@ -344,6 +334,9 @@ decompression) runs on `spawn_blocking`.
 - Opening and reading files are not changes: a rescan opens the directory, and
   counting that made arkw rescan every 2 s forever (up to 1.1.0). During a long
   download the debounce gives up waiting after 30 s, so other changes show.
+- If the directory cannot be read (a disk or network share gone for a moment),
+  the last known list stays and the error is logged. One unreadable file keeps
+  its book too. A directory that reads fine and is empty is an empty library.
 - Rescans reuse an unchanged `Book` (same path + size + mtime) instead of
   re-mmaping it, so they are cheap.
 - What is ignored: hidden files (the fetcher downloads to
@@ -363,3 +356,5 @@ safe — the old mmap keeps the old inode alive until its last request ends.
 _Updated in [session-002](memory/sessions/session-002-2026-12-04.md) — 2026-12-04._
 
 _Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05 (1.0 cleanup)._
+
+_Updated in [session-005](memory/sessions/session-005-2026-12-23.md) — 2026-12-23 (search moved to SEARCH.md, unreadable library folder)._

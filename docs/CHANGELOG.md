@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+**Search** (docs/SEARCH.md has the queries and the before/after)
+- **The page you name comes first.** `climate change` listed the article
+  "Climate change" 18th. Titles now count, whatever the case, accents, word order
+  or plural, and so do the names that redirect (`IPCC`, `global warming`).
+- **Typing mistakes**: `permafost` finds Permafrost, and the page says which
+  spelling it used. If no page has all the words, pages with some are shown.
+- **Books without a full-text index** are searched by any word of a title, not
+  only its beginning, in any case, and are in the same list as the rest.
+- **Several books at once**: searched in parallel and ranked fairly, so a book
+  that hardly mentions the subject no longer comes first. A slow or broken book
+  is named and left out instead of holding up the page.
+- Results by book, with counts; each narrows the search to that book.
+- Counts are counted, up to 1,000 per book, instead of estimated ("about 1000").
+- Excerpts mark every word searched for; words like `climate` never were in most
+  books. They come from sentences, not from infoboxes and link lists. Titles are
+  written as in the book, not in lower case.
+- Suggestions in a book: the exact title first, any word of a title, synonyms,
+  typing mistakes; an answer to older letters never replaces a newer one.
+- `AND`, a lone `-` and the like search for those words instead of failing.
+
+**Library**
+- When the library folder can't be read for a moment, arkw keeps the last known
+  list instead of showing an empty library.
+
 **Phones**
 - **The book bar fits.** It needed 478px, so on every phone the theme switch
   was cut off, the book's title vanished and its icon was half covered. On
@@ -14,8 +38,6 @@
 - Suggestions use the full width, stay above the on-screen keyboard, and picking
   one puts the keyboard away.
 - The home page no longer takes focus (and raises the keyboard) on touch screens.
-- "Matching titles" can be reached from the top of the results instead of only
-  by scrolling past all of them.
 - Long words and addresses wrap instead of making the page scroll sideways.
 - The browser's own toolbar takes the page's colour, forced themes included.
 

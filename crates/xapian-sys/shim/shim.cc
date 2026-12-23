@@ -140,12 +140,21 @@ int arkw_db_stem_style(const arkw_db* db, const char* lang, char** err) {
 // with the stemming strategy matching the index style from
 // arkw_db_stem_style: 0 → none, 1 → STEM_SOME, 2 → STEM_ALL.
 // An empty/unknown `lang` means no stemming whatever `style` says.
-arkw_mset* arkw_db_search(arkw_db* db, const char* query, const char* lang, int style,
-                          uint32_t first, uint32_t max, char** err) {
+//
+// `mode`: 0 = query syntax, every word required; 1 = plain words, any of them;
+// 2 = plain words, all required, the last one possibly unfinished (typing).
+// 3 = only to mark the words in `arkw_mset_snippet`, not to find anything:
+// Xapian looks up a text word's stem as "Z" + stem there, whatever the index
+// holds, so with style 2 a query that finds pages marks only words that are
+// their own stem (`ice`, not `climate`).
+// `check_at_least`: how many matches to look at before estimating the total;
+// a total below it is exact.
+arkw_mset* arkw_db_search(arkw_db* db, const char* query, const char* lang, int style, int mode,
+                          uint32_t first, uint32_t max, uint32_t check_at_least, char** err) {
     return guarded<arkw_mset*>(err, nullptr, [&]() -> arkw_mset* {
         Xapian::QueryParser qp;
         qp.set_database(db->db);
-        qp.set_default_op(Xapian::Query::OP_AND);
+        qp.set_default_op(mode == 1 || mode == 3 ? Xapian::Query::OP_OR : Xapian::Query::OP_AND);
 
         Xapian::Stem stem;
         if (style != 0 && lang && *lang) {
@@ -160,6 +169,8 @@ arkw_mset* arkw_db_search(arkw_db* db, const char* query, const char* lang, int 
                                  : style == 1 ? Xapian::QueryParser::STEM_SOME
                                               : Xapian::QueryParser::STEM_NONE);
 
+        if (mode == 3 && style == 2) qp.set_stemming_strategy(Xapian::QueryParser::STEM_ALL_Z);
+
         // libzim stores stopwords as newline-separated metadata.
         Xapian::SimpleStopper stopper;
         std::istringstream sw(db->db.get_metadata("stopwords"));
@@ -171,11 +182,27 @@ arkw_mset* arkw_db_search(arkw_db* db, const char* query, const char* lang, int 
         // must be split the same way. FLAG_DEFAULT keeps AND/OR/NOT and +/-
         // (libzim drops these; they cost nothing). Phrases parse but act
         // like AND: libzim indexes store no positional information.
-        Xapian::Query q = qp.parse_query(
-            query, Xapian::QueryParser::FLAG_DEFAULT | Xapian::QueryParser::FLAG_CJK_NGRAM);
+        const unsigned plain = Xapian::QueryParser::FLAG_CJK_NGRAM;
+        Xapian::Query q;
+        if (mode == 0) {
+            try {
+                q = qp.parse_query(query, plain | Xapian::QueryParser::FLAG_DEFAULT);
+            } catch (const Xapian::QueryParserError&) {
+                // "AND cats", a lone "-": words that look like syntax.
+                q = qp.parse_query(query, plain);
+            }
+        } else {
+            if (mode == 2) {
+                // "c" on a large index expands to a great many words.
+                qp.set_max_expansion(200, Xapian::Query::WILDCARD_LIMIT_MOST_FREQUENT,
+                                     Xapian::QueryParser::FLAG_PARTIAL);
+            }
+            q = qp.parse_query(query,
+                               mode == 2 ? plain | Xapian::QueryParser::FLAG_PARTIAL : plain);
+        }
         Xapian::Enquire enq(db->db);
         enq.set_query(q);
-        return new arkw_mset{enq.get_mset(first, max), stem};
+        return new arkw_mset{enq.get_mset(first, max, check_at_least), stem};
     });
 }
 
@@ -184,6 +211,32 @@ void arkw_mset_free(arkw_mset* m) { delete m; }
 uint32_t arkw_mset_size(const arkw_mset* m) { return m->mset.size(); }
 
 uint32_t arkw_mset_estimate(const arkw_mset* m) { return m->mset.get_matches_estimated(); }
+
+// 1 if the estimate above is the true number of matches.
+int arkw_mset_exact(const arkw_mset* m) {
+    return m->mset.get_matches_lower_bound() == m->mset.get_matches_upper_bound();
+}
+
+// The words of the index that start with `prefix`, as "word\tfrequency\n"
+// lines: the vocabulary a misspelt word is compared with. Reads at most `max`
+// terms and keeps those of `min_len`..`max_len` bytes.
+char* arkw_db_words(const arkw_db* db, const char* prefix, size_t min_len, size_t max_len,
+                    uint32_t max, size_t* len, char** err) {
+    return guarded<char*>(err, nullptr, [&] {
+        std::string out;
+        uint32_t seen = 0;
+        for (auto it = db->db.allterms_begin(prefix);
+             it != db->db.allterms_end(prefix) && seen < max; ++it, ++seen) {
+            const std::string t = *it;
+            if (t.size() < min_len || t.size() > max_len) continue;
+            out += t;
+            out += '\t';
+            out += std::to_string(it.get_termfreq());
+            out += '\n';
+        }
+        return dup_bytes(out, len);
+    });
+}
 
 int32_t arkw_mset_percent(const arkw_mset* m, uint32_t i) {
     return (m->mset.begin() + i).get_percent();

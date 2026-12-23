@@ -1,0 +1,42 @@
+# What people type, and the page that should come first. Written before the
+# ranking was changed (session 005); docs/SEARCH.md has the before/after table.
+# scope: a book, or * for the whole library. expected: book/entry path, or -
+# for "nothing found". Rows whose book is absent are skipped (fmhy is local).
+# why	scope	query	expected
+exact title	climate	climate change	climate/Climate_change
+upper case	climate	CLIMATE CHANGE	climate/Climate_change
+exact title, lower case	climate	greta thunberg	climate/Greta_Thunberg
+part of a title	climate	thunberg	climate/Greta_Thunberg
+exact title among longer ones	climate	carbon tax	climate/Carbon_tax
+exact title among longer ones	climate	deforestation	climate/Deforestation
+exact title among longer ones	climate	hydrogen	climate/Hydrogen
+exact title, a person	climate	al gore	climate/Al_Gore
+exact title, a treaty	climate	paris agreement	climate/Paris_Agreement
+a name that redirects	climate	global warming	climate/Climate_change
+an acronym that redirects	climate	ipcc	climate/Intergovernmental_Panel_on_Climate_Change
+an acronym that redirects	climate	co2	climate/Carbon_dioxide
+a synonym that redirects	climate	hurricane	climate/Tropical_cyclone
+plural	climate	glaciers	climate/Glacier
+plural	climate	fossil fuels	climate/Fossil_fuel
+plural without a redirect	climate	electric vehicles	climate/Electric_vehicle
+singular of a plural title	climate	climate model	climate/Climate_model
+accents left out	climate	corinne le quere	climate/Corinne_Le_Quéré
+accents left out, redirect	climate	el nino	climate/El_Niño–Southern_Oscillation
+leading article left out	climate	revenge of gaia	climate/The_Revenge_of_Gaia
+words in another order	climate	gore al	climate/Al_Gore
+typo	climate	permafost	climate/Permafrost
+typo in one of two words	climate	greta thunburg	climate/Greta_Thunberg
+typo	climate	deforestaton	climate/Deforestation
+quoted phrase	climate	"sea level rise"	climate/Sea_level_rise
+a question's words	climate	effects of climate change on aviation	climate/Environmental_effects_of_aviation
+nothing there	climate	zzqqxx	-
+exact title, all books	*	climate change	climate/Climate_change
+exact title, all books	*	greenhouse effect	climate/Greenhouse_effect
+small book against a big one	*	torrenting	fmhy/torrenting
+small book, start of a title	*	adblocking	fmhy/privacy
+small book, start of a title	*	beginners guide	fmhy/beginners-guide
+other script, lower case	*	украінская кухня	wikibooks_be_old/Украінская_кухня
+other script, second word	*	кухня	wikibooks_be_old/*кухня
+other script, inside a title	*	ліманад	wikibooks_be_old/Рэцэпт:Ліманад
+other script, one book	wikibooks_be_old	мова урок 3	wikibooks_be_old/Італьянская_мова_Урок_3
+symbols	wikibooks_be_old	c++	wikibooks_be_old/Дапаможнік_па_C++

@@ -16,11 +16,13 @@
 //!   text, which we extract from the stored HTML ([`html_to_text`]).
 
 use std::fs::File;
+use std::ops::RangeInclusive;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
-use xapian_sys::{Database, Stemming};
+use xapian_sys::{Database, Mode, Stemming};
 use zim::Archive;
 
 /// Article text fed to the snippet generator is capped: a snippet only needs
@@ -41,26 +43,31 @@ pub struct Fts {
     pub doc_count: u32,
 }
 
-/// One search hit, before or after snippet generation.
+/// One search hit, as the index gives it: nothing read from the archive yet.
 #[derive(Debug, Clone)]
 pub struct Hit {
     /// Entry path *without* namespace (`torrenting`), ready for `content_url`.
     pub path: String,
+    /// For ranking, not for display: libzim indexes titles without accents
+    /// and in lower case, and an index without titles gets one from the path.
     pub title: String,
     /// Xapian relevance 0–100.
-    pub percent: i32,
+    pub percent: u32,
     pub word_count: Option<u32>,
-    /// Plain-text snippet with `xapian_sys::MATCH_START/END` markers around
-    /// matched terms. NOT HTML-safe: escape, then swap the markers.
-    pub snippet: Option<String>,
 }
 
-/// One page of a single book's results.
+/// One book's best results.
 pub struct Page {
-    /// Xapian's estimate of all matches in this book.
-    pub estimated: u32,
+    /// Matches in this book.
+    pub total: u32,
+    /// Is `total` counted, or Xapian's estimate?
+    pub exact: bool,
     pub hits: Vec<Hit>,
 }
+
+/// Matches Xapian counts before it starts to estimate the total. Estimates
+/// are round and often far off ("about 1000" for 640), so count what is cheap.
+const COUNT_EXACTLY: u32 = 1000;
 
 /// Why a book cannot be full-text searched. A missing index is normal (many
 /// small ZIMs ship without one); the others are worth a log line.
@@ -83,10 +90,23 @@ impl std::fmt::Display for Unavailable {
 }
 
 impl Fts {
-    /// Locate and open the embedded index of `archive` (stored at `path`).
+    /// Open the embedded index of the articles' text.
     pub fn open(archive: &Archive, path: &std::path::Path) -> Result<Fts, Unavailable> {
+        Self::open_index(archive, path, "fulltext/xapian")
+    }
+
+    /// Open the embedded index of the titles alone (libzim's suggestions).
+    pub fn open_titles(archive: &Archive, path: &std::path::Path) -> Result<Fts, Unavailable> {
+        Self::open_index(archive, path, "title/xapian")
+    }
+
+    fn open_index(
+        archive: &Archive,
+        path: &std::path::Path,
+        name: &str,
+    ) -> Result<Fts, Unavailable> {
         let entry = archive
-            .entry_by_path(b'X', "fulltext/xapian")
+            .entry_by_path(b'X', name)
             .ok_or(Unavailable::NoIndex)?;
         let entry = archive
             .resolve(entry)
@@ -112,61 +132,92 @@ impl Fts {
         })
     }
 
-    /// Run `query` and return ranks `[first, first + max)`. With
-    /// `snippets`, each hit's article is read and a highlighted excerpt made
-    /// (costs one cluster read per hit — only do it for the page shown).
-    pub fn search(
-        &self,
-        archive: &Archive,
-        query: &str,
-        first: u32,
-        max: u32,
-        snippets: bool,
-    ) -> Result<Page, xapian_sys::Error> {
+    fn db(&self) -> std::sync::MutexGuard<'_, Database> {
         // A poisoned lock only means another search panicked mid-way; the
         // read-only database itself is still consistent.
-        let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
-        let mset = db.search(&fold_accents(query), self.stemming, first, max)?;
+        self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The best `max` matches of `query`. Reads the index only.
+    pub fn search(&self, query: &str, mode: Mode, max: u32) -> Result<Page, xapian_sys::Error> {
+        let mut db = self.db();
+        let count = if mode == Mode::Typing {
+            0
+        } else {
+            COUNT_EXACTLY
+        };
+        let mset = db.query(&fold_accents(query), self.stemming, mode, 0, max, count)?;
         let mut hits = Vec::with_capacity(mset.len() as usize);
         for i in 0..mset.len() {
             let raw = mset.hit(i)?;
             // Document data is the namespaced path (`C/torrenting`); older
             // ZIMs (pre-v6 namespaces) used `A/…`. Strip a one-letter ns.
             let path = strip_namespace(&raw.data).to_owned();
-            let entry = archive.entry_by_path(b'C', &path).or_else(|| {
-                // Old-namespace archives.
-                archive.entry_by_path(b'A', &path)
-            });
-            let stored_title = self
-                .title_slot
-                .and_then(|s| mset.value(i, s).ok())
-                .filter(|t| !t.is_empty());
-            let title = stored_title
-                .or_else(|| entry.as_ref().map(|e| e.title.clone()))
-                .unwrap_or_else(|| path.clone());
-            let word_count = self
-                .wordcount_slot
-                .and_then(|s| mset.value(i, s).ok())
-                .and_then(|v| v.trim().parse().ok());
-            let snippet = match (&entry, snippets) {
-                (Some(e), true) => article_text(archive, e)
-                    .and_then(|text| mset.snippet(&text, SNIPPET_LEN).ok())
-                    .map(|s| tidy_snippet(&s))
-                    .filter(|s| !s.trim().is_empty()),
-                _ => None,
-            };
+            let slot = |s: Option<u32>| s.and_then(|s| mset.value(i, s).ok());
+            let title = slot(self.title_slot)
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| title_from_path(&path));
             hits.push(Hit {
-                path,
                 title,
-                percent: raw.percent,
-                word_count,
-                snippet,
+                percent: raw.percent.clamp(0, 100) as u32,
+                word_count: slot(self.wordcount_slot).and_then(|v| v.trim().parse().ok()),
+                path,
             });
         }
         Ok(Page {
-            estimated: mset.estimated(),
+            total: mset.estimated(),
+            exact: mset.exact(),
             hits,
         })
+    }
+
+    /// Titles for a query still being typed.
+    pub fn typing(&self, query: &str, max: u32) -> Result<Page, xapian_sys::Error> {
+        self.search(query, Mode::Typing, max)
+    }
+
+    /// Highlighted excerpts of `entries` for `query`: one article read each, so
+    /// only for what is shown, and `None` for those left when `until` passes
+    /// (a cold disk). One unreadable article costs its own excerpt only.
+    pub fn snippets(
+        &self,
+        archive: &Archive,
+        query: &str,
+        entries: &[&zim::Entry],
+        until: Instant,
+    ) -> Vec<Option<String>> {
+        // Read before taking the lock: other searches of this book can go on.
+        let texts: Vec<Option<String>> = entries
+            .iter()
+            .map(|e| (Instant::now() < until).then(|| article_text(archive, e))?)
+            .collect();
+        let mut db = self.db();
+        let Ok(mset) = db.query(&fold_accents(query), self.stemming, Mode::Mark, 0, 1, 0) else {
+            return texts.into_iter().map(|_| None).collect();
+        };
+        texts
+            .into_iter()
+            .map(|t| {
+                let s = tidy_snippet(&mset.snippet(&t?, SNIPPET_LEN).ok()?);
+                (!s.is_empty()).then_some(s)
+            })
+            .collect()
+    }
+
+    /// Does any document have this word, in any form the stemmer equates?
+    pub fn knows(&self, word: &str) -> bool {
+        self.search(word, Mode::AnyWord, 1)
+            .is_ok_and(|p| !p.hits.is_empty())
+    }
+
+    /// Indexed words that start with `prefix` (see `Database::words`).
+    pub fn words(
+        &self,
+        prefix: &str,
+        bytes: RangeInclusive<usize>,
+        max: u32,
+    ) -> Vec<(String, u32)> {
+        self.db().words(prefix, bytes, max).unwrap_or_default()
     }
 
     /// The stemming in use, for logs.
@@ -206,6 +257,16 @@ fn strip_namespace(data: &str) -> &str {
         [ns, b'/', ..] if ns.is_ascii_alphabetic() => &data[2..],
         _ => data,
     }
+}
+
+/// `questions/12/Climate_change.html` → `Climate change`.
+fn title_from_path(path: &str) -> String {
+    let last = path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path);
+    last.trim_end_matches(".html").replace(['_', '-'], " ")
 }
 
 /// Slot number of `name` in a libzim `valuesmap` (`title:0;wordcount:1`).
@@ -268,14 +329,22 @@ pub fn stemmer_for(lang: &str) -> Option<&'static str> {
 
 /// Plain text of an article, for snippet generation. `None` if unreadable or
 /// not HTML/text.
-fn article_text(archive: &Archive, entry: &zim::Entry) -> Option<String> {
+pub fn article_text(archive: &Archive, entry: &zim::Entry) -> Option<String> {
     let entry = archive.resolve(entry.clone()).ok()?;
     let mime = archive.entry_mime(&entry).unwrap_or("");
     if !mime.starts_with("text/") {
         return None;
     }
     let blob = archive.read_blob(&entry).ok()?;
-    let mut text = html_to_text(&String::from_utf8_lossy(&blob));
+    let html = String::from_utf8_lossy(&blob);
+    // Infoboxes and link lists repeat the query's words more densely than any
+    // sentence does, so excerpts came from there; the title is above the
+    // excerpt already. Only if hardly anything is
+    // left without them (a page that IS a table) are they used.
+    let mut text = html_to_text(&html, &["table", "nav", "footer", "h1"]);
+    if text.len() < SNIPPET_LEN {
+        text = html_to_text(&html, &[]);
+    }
     if text.len() > SNIPPET_TEXT_CAP {
         let mut cut = SNIPPET_TEXT_CAP;
         while !text.is_char_boundary(cut) {
@@ -286,11 +355,29 @@ fn article_text(archive: &Archive, entry: &zim::Entry) -> Option<String> {
     Some(text)
 }
 
+/// The first words of an article: its excerpt when there is no index.
+pub fn lead(archive: &Archive, entry: &zim::Entry) -> Option<String> {
+    let text = tidy_snippet(&article_text(archive, entry)?);
+    let cut = text.char_indices().nth(200).map(|(at, _)| at);
+    match cut {
+        // At a word, unless the script has no spaces.
+        Some(at) => {
+            let head = &text[..at];
+            Some(format!(
+                "{}…",
+                head.rsplit_once(' ').map_or(head, |(h, _)| h)
+            ))
+        }
+        None => (!text.is_empty()).then_some(text),
+    }
+}
+
 /// Visible text of an HTML document: tags dropped, `<head>`, `<script>`,
 /// `<style>` and `<noscript>` bodies skipped, common entities decoded,
 /// whitespace collapsed. Not a full HTML parser — it only has to give Xapian
-/// the same words the indexer saw, well enough to place a snippet.
-pub fn html_to_text(html: &str) -> String {
+/// the same words the indexer saw, well enough to place a snippet. `also` names
+/// further elements to leave out.
+pub fn html_to_text(html: &str, also: &[&str]) -> String {
     /// Elements whose *content* is not visible text.
     const SKIP: &[&str] = &["head", "script", "style", "noscript", "template"];
     let mut out = String::with_capacity(html.len() / 2);
@@ -319,6 +406,9 @@ pub fn html_to_text(html: &str) -> String {
             // Straight to the end tag: a script is not markup, and a `<` in it
             // (`if (a<b)`) would swallow everything up to some later `>`.
             rest = find_end_tag(rest, &name).map_or("", |at| &rest[at..]);
+        } else if !closing && also.contains(&name.as_str()) {
+            push_space(&mut out);
+            rest = after_element(rest, &name);
         } else if is_block(&name) {
             push_space(&mut out);
         }
@@ -329,14 +419,36 @@ pub fn html_to_text(html: &str) -> String {
 
 /// Byte offset of `</name` in `html`, in any letter case.
 fn find_end_tag(html: &str, name: &str) -> Option<usize> {
-    html.match_indices("</").map(|(at, _)| at).find(|at| {
-        let after = &html.as_bytes()[at + 2..];
-        after
-            .get(..name.len())
-            .is_some_and(|b| b.eq_ignore_ascii_case(name.as_bytes()))
-            // `</head` is not `</header`.
-            && !after.get(name.len()).is_some_and(u8::is_ascii_alphanumeric)
-    })
+    html.match_indices("</")
+        .map(|(at, _)| at)
+        .find(|at| starts_with_tag(&html.as_bytes()[at + 2..], name))
+}
+
+/// What follows the element `name`, whose start tag was just read. Elements of
+/// that name inside it are part of it (tables in tables).
+fn after_element<'a>(html: &'a str, name: &str) -> &'a str {
+    let mut depth = 1;
+    let mut at = 0;
+    while let Some(lt) = html[at..].find('<') {
+        at += lt + 1;
+        let tag = &html[at..];
+        let closing = tag.starts_with('/');
+        if starts_with_tag(&tag.as_bytes()[usize::from(closing)..], name) {
+            depth = if closing { depth - 1 } else { depth + 1 };
+            if depth == 0 {
+                return tag.find('>').map_or("", |gt| &tag[gt + 1..]);
+            }
+        }
+    }
+    ""
+}
+
+/// Does `tag` (after `<` or `</`) open with `name`, in any letter case?
+fn starts_with_tag(tag: &[u8], name: &str) -> bool {
+    tag.get(..name.len())
+        .is_some_and(|b| b.eq_ignore_ascii_case(name.as_bytes()))
+        // `head` is not `header`.
+        && !tag.get(name.len()).is_some_and(u8::is_ascii_alphanumeric)
 }
 
 /// Block-level tags separate words (`<p>a</p><p>b</p>` is "a b", not "ab").
@@ -482,14 +594,25 @@ mod tests {
                     <!-- a > comment --><script>var x = '<p>';</script>\
                     <b>bold</b>&nbsp;end</body></html>";
         // Unknown entities are left as-is (`&eacute;`), known ones decoded.
-        assert_eq!(html_to_text(html), "Caf&eacute; & bébé two bold end");
+        assert_eq!(html_to_text(html, &[]), "Caf&eacute; & bébé two bold end");
         // A bare `&` before multi-byte text (byte 12 is inside a character).
-        assert_eq!(html_to_text("Кирилл & абвгдеж"), "Кирилл & абвгдеж");
-        assert_eq!(html_to_text("&абвгдеж"), "&абвгдеж");
+        assert_eq!(html_to_text("Кирилл & абвгдеж", &[]), "Кирилл & абвгдеж");
+        assert_eq!(html_to_text("&абвгдеж", &[]), "&абвгдеж");
         // `<` inside a script, and an upper-case end tag.
         assert_eq!(
-            html_to_text("a<script>if(x<y){z()}</SCRIPT> b<style>p{}"),
+            html_to_text("a<script>if(x<y){z()}</SCRIPT> b<style>p{}", &[]),
             "a b"
+        );
+    }
+
+    #[test]
+    fn snippets_skip_tables() {
+        let html = "<p>a</p><table><tr><td>x<TABLE><td>y</TABLE>z</table >b<nav>n</nav> c";
+        assert_eq!(html_to_text(html, &["table", "nav"]), "a b c");
+        assert_eq!(html_to_text("a<table>never closed", &["table"]), "a");
+        assert_eq!(
+            title_from_path("questions/1/how-to_boil.html"),
+            "how to boil"
         );
     }
 }

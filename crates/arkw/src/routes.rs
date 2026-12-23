@@ -24,7 +24,6 @@
 //! Blocking work (mmap page faults, cluster decompression) runs on
 //! `spawn_blocking` so a cold read of a 127 GB archive never stalls the runtime.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -37,11 +36,11 @@ use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use serde::{Deserialize, Serialize};
 use zim::Entry;
 
-use crate::fts;
 use crate::library::{Book, LibraryHandle};
+use crate::search::{self, SearchResults, PAGE_LEN_DEFAULT, PAGE_LEN_MAX, PAGE_START_MAX};
 use crate::select::{self, Params};
 use crate::theme::{self, Theme};
-use crate::{catalog, opensearch, views};
+use crate::{catalog, opensearch, titles, views};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -65,7 +64,7 @@ pub fn router(state: AppState) -> Router {
         .route("/nojs", get(|| async { Redirect::to("/") }))
         .route("/random", get(random))
         .route("/suggest", get(suggest))
-        .route("/search", get(search))
+        .route("/search", get(search_page))
         .route(
             "/search/searchdescription.xml",
             get(opensearch::description),
@@ -940,7 +939,7 @@ fn random_article(book: &Book) -> Option<Entry> {
         let e = a
             .resolve(a.entry_by_url_index(fastrand::u32(..n.max(1))).ok()?)
             .ok()?;
-        (e.namespace == a.content_namespace() && a.entry_mime(&e) == Some("text/html")).then_some(e)
+        (e.namespace == a.content_namespace() && titles::is_page(a, &e)).then_some(e)
     })
 }
 
@@ -975,13 +974,19 @@ async fn suggest(
     let book = find_book(&state, &id)?;
     let _slot = search_permit().await?;
     blocking(move || {
-        let mut out: Vec<Suggestion> = title_matches(&book, &term, count)
+        let mut found = titles::find(&book, &term, count);
+        if found.is_empty() {
+            if let Some(better) = search::correct_in(&book, &term) {
+                found = titles::find(&book, &better, count);
+            }
+        }
+        let mut out: Vec<Suggestion> = found
             .into_iter()
-            .map(|e| Suggestion {
-                value: e.title.clone(),
-                label: e.title,
+            .map(|t| Suggestion {
+                value: t.matched.clone(),
+                label: t.matched,
                 kind: "path",
-                path: Some(e.path),
+                path: Some(t.entry.path),
             })
             .collect();
         if !term.trim().is_empty() {
@@ -997,107 +1002,6 @@ async fn suggest(
     .await
 }
 
-/// Title-prefix matches with light case folding: the title index is
-/// byte-sorted (case-sensitive), so try a few casings of the term, merging
-/// without duplicates. Redirects are resolved so the path
-/// points at real content; their *title* is kept, since that is what matched.
-pub fn title_matches(book: &Book, term: &str, limit: usize) -> Vec<Entry> {
-    let term = term.trim();
-    if term.is_empty() {
-        return Vec::new();
-    }
-    let a = &book.archive;
-    // As typed, Capitalized, lowercase, UPPERCASE (acronyms like "FAQ").
-    let mut variants: Vec<String> = Vec::new();
-    for v in [
-        term.to_string(),
-        capitalize(term),
-        term.to_lowercase(),
-        term.to_uppercase(),
-    ] {
-        if !variants.contains(&v) {
-            variants.push(v);
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for v in variants {
-        for e in a.titles_with_prefix(a.content_namespace(), &v, limit) {
-            if out.len() >= limit {
-                return out;
-            }
-            let title = e.title.clone();
-            let Ok(mut target) = a.resolve(e) else {
-                continue;
-            };
-            if a.entry_mime(&target) != Some("text/html") || !seen.insert(target.index) {
-                continue;
-            }
-            target.title = title;
-            out.push(target);
-        }
-    }
-    out
-}
-
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => String::new(),
-    }
-}
-
-/// Default / maximum results per page (kiwix-serve caps `pageLength` at 140).
-const PAGE_LEN_DEFAULT: u32 = 25;
-const PAGE_LEN_MAX: u32 = 140;
-/// Deepest page offset honoured. The multi-book merge fetches `start + page_len`
-/// hits from every book to rank them, so an unbounded `start` is both pointless
-/// (no one pages ten-thousand results deep) and a lever for a huge fetch / a
-/// `u32` overflow. Clamp it.
-const PAGE_START_MAX: u32 = 10_000;
-
-/// A full-text hit together with the book it came from.
-pub struct BookHit {
-    pub book: Arc<Book>,
-    pub hit: fts::Hit,
-}
-
-pub struct TitleGroup {
-    pub book: Arc<Book>,
-    pub hits: Vec<Entry>,
-    /// Whether the book also had full-text results (changes the label).
-    pub has_fts: bool,
-}
-
-/// Title matches shown above full-text hits / instead of them.
-const TITLE_HITS_WITH_FTS: usize = 5;
-const TITLE_HITS_WITHOUT_FTS: usize = 25;
-
-/// Everything the search page renders.
-pub struct SearchResults {
-    pub pattern: String,
-    /// What the search was narrowed to (book names or a filter), `None` = all.
-    pub label: Option<String>,
-    /// The book-selection query pairs, carried into pager links.
-    pub select_params: Vec<(String, String)>,
-    /// More than one book searched: label each hit with its book.
-    pub multi: bool,
-    pub start: u32,
-    pub page_len: u32,
-    /// Sum of Xapian's per-book match estimates.
-    pub estimated: u64,
-    /// Full-text hits for this page, best first.
-    pub hits: Vec<BookHit>,
-    /// Title matches per book (first page only). For a book with a full-text
-    /// index this is a short "jump to article" list — the index may not
-    /// contain title words (seen: fmhy's "Welcome" page); for a book without
-    /// one, it is the whole result.
-    pub title_groups: Vec<TitleGroup>,
-    /// Per-book query failures (e.g. a Xapian query-syntax error), shown inline.
-    pub errors: Vec<String>,
-}
-
 /// Response format of `/search` (`format=xml` → OpenSearch RSS, as kiwix).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SearchFormat {
@@ -1106,9 +1010,11 @@ pub enum SearchFormat {
 }
 
 /// Search one, several or all books (see `select::for_search` for how the
-/// books are chosen). Books with an embedded Xapian index get real full-text
-/// search with highlighted snippets; the others get title matches.
-async fn search(State(state): State<AppState>, RawQuery(raw): RawQuery) -> AppResult<Response> {
+/// books are chosen, and `search.rs` for how they are searched).
+async fn search_page(
+    State(state): State<AppState>,
+    RawQuery(raw): RawQuery,
+) -> AppResult<Response> {
     let p = Params::parse(raw.as_deref());
     let format = match p.get("format") {
         None | Some("html") => SearchFormat::Html,
@@ -1123,26 +1029,19 @@ async fn search(State(state): State<AppState>, RawQuery(raw): RawQuery) -> AppRe
         .unwrap_or(PAGE_LEN_DEFAULT)
         .clamp(1, PAGE_LEN_MAX);
     let mut res = SearchResults {
-        pattern,
+        // A NUL can't be passed to Xapian, and is no part of any word.
+        pattern: pattern.replace('\0', " "),
         label: sel.label,
         select_params: sel.params,
         multi: sel.books.len() > 1,
         start,
         page_len,
-        estimated: 0,
-        hits: Vec::new(),
-        title_groups: Vec::new(),
-        errors: Vec::new(),
+        ..Default::default()
     };
     check_query_len(&res.pattern)?;
     if !res.pattern.is_empty() {
-        let books = sel.books;
         let _slot = search_permit().await?;
-        res = blocking(move || {
-            run_search(&mut res, books);
-            Ok(res)
-        })
-        .await?;
+        res = search::run(res, sel.books).await;
     }
     Ok(match format {
         SearchFormat::Html => views::search(&res).into_response(),
@@ -1152,108 +1051,6 @@ async fn search(State(state): State<AppState>, RawQuery(raw): RawQuery) -> AppRe
         )
             .into_response(),
     })
-}
-
-/// The blocking part of `/search`.
-///
-/// Several indexed books are merged by Xapian relevance percent. To show
-/// ranks `[start, start+len)` of the merged list, each book is first asked for
-/// its top `start+len` hits *without* snippets (cheap: no article reads), the
-/// lists are merged, and then only the hits that landed on this page get
-/// snippets. Because the merge preserves each book's own order, the page's
-/// hits from one book are a contiguous rank range there — one more query per
-/// book fetches exactly them. A single book skips the first phase.
-fn run_search(res: &mut SearchResults, books: Vec<Arc<Book>>) {
-    let (indexed, unindexed): (Vec<_>, Vec<_>) = books.into_iter().partition(|b| b.fts().is_some());
-    let pattern = res.pattern.clone();
-
-    // Which contiguous rank range to fetch, with snippets, from each book.
-    let mut ranges: Vec<(Arc<Book>, u32, u32)> = Vec::new();
-    if let [book] = indexed.as_slice() {
-        ranges.push((book.clone(), res.start, res.page_len));
-    } else if !indexed.is_empty() {
-        // Phase 1: (book index, rank within book, percent).
-        let mut merged: Vec<(usize, u32, i32)> = Vec::new();
-        for (bi, book) in indexed.iter().enumerate() {
-            let fts = book.fts().expect("partitioned on fts()");
-            let want = res.start.saturating_add(res.page_len);
-            match fts.search(&book.archive, &pattern, 0, want, false) {
-                Ok(page) => {
-                    res.estimated += u64::from(page.estimated);
-                    merged.extend(
-                        page.hits
-                            .iter()
-                            .enumerate()
-                            .map(|(r, h)| (bi, r as u32, h.percent)),
-                    );
-                }
-                Err(e) => res.errors.push(format!("{}: {e}", book.title())),
-            }
-        }
-        // Stable: ties keep library order, and each book keeps its rank order.
-        merged.sort_by_key(|m| std::cmp::Reverse(m.2));
-        let window = merged
-            .iter()
-            .skip(res.start as usize)
-            .take(res.page_len as usize);
-        let mut per_book: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
-        for &(bi, rank, _) in window {
-            let r = per_book.entry(bi).or_insert((rank, rank));
-            r.0 = r.0.min(rank);
-            r.1 = r.1.max(rank);
-        }
-        ranges.extend(
-            per_book
-                .into_iter()
-                .map(|(bi, (lo, hi))| (indexed[bi].clone(), lo, hi - lo + 1)),
-        );
-    }
-
-    // Phase 2: the page's hits, with snippets.
-    let single = ranges.len() == 1 && indexed.len() == 1;
-    let mut page: Vec<BookHit> = Vec::new();
-    for (book, first, max) in ranges {
-        let fts = book.fts().expect("partitioned on fts()");
-        match fts.search(&book.archive, &pattern, first, max, true) {
-            Ok(p) => {
-                if single {
-                    res.estimated = u64::from(p.estimated);
-                }
-                page.extend(p.hits.into_iter().map(|hit| BookHit {
-                    book: book.clone(),
-                    hit,
-                }));
-            }
-            Err(e) => res.errors.push(format!("{}: {e}", book.title())),
-        }
-    }
-    page.sort_by_key(|h| std::cmp::Reverse(h.hit.percent));
-    res.hits = page;
-
-    // Title matches, first page only: a few per indexed book, the full list
-    // for books without an index.
-    if res.start == 0 {
-        let groups = indexed
-            .into_iter()
-            .map(|b| (b, true))
-            .chain(unindexed.into_iter().map(|b| (b, false)));
-        res.title_groups = groups
-            .map(|(book, has_fts)| {
-                let limit = if has_fts {
-                    TITLE_HITS_WITH_FTS
-                } else {
-                    TITLE_HITS_WITHOUT_FTS
-                };
-                let hits = title_matches(&book, &pattern, limit);
-                TitleGroup {
-                    book,
-                    hits,
-                    has_fts,
-                }
-            })
-            .filter(|g| !g.hits.is_empty())
-            .collect();
-    }
 }
 
 /// The favicon (a neutral document tile), as SVG, for both `/_arkw/favicon.svg` and the
@@ -1959,8 +1756,8 @@ mod http_tests {
             "{head}"
         );
         assert_eq!(
-            html.contains("href=\"#titles\""),
-            html.contains("id=\"titles\"") && html.contains("class=\"results\"")
+            html.contains("href=\"#by-book\""),
+            html.contains("id=\"by-book\"")
         );
         assert!(html.contains("href=\"/search?pattern=beginners\""), "widen");
         // The query is text, never markup.
@@ -2055,7 +1852,7 @@ mod http_tests {
         assert!(html.contains("href=\"/content/climate/"), "{html}");
         assert!(html.contains("<mark>"), "highlighted snippet: {html}");
         let about = html
-            .split("of about ")
+            .split(" of ")
             .nth(1)
             .and_then(|t| t.split(|c: char| !c.is_ascii_digit()).next())
             .and_then(|n| n.parse::<u32>().ok())
@@ -2091,7 +1888,7 @@ mod http_tests {
             .unwrap()
             .starts_with("text/html"));
         assert!(body.len() > 1000);
-        // No full-text index: search falls back to titles.
+        // No full-text index: found by title, with the start of the page.
         let (st, _, body) = get(
             &app,
             "/search?pattern=%D0%9F%D0%B5%D1%80%D1%88%D0%B0%D1%8F",
@@ -2099,7 +1896,190 @@ mod http_tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        assert!(String::from_utf8_lossy(&body).contains("no full-text index"));
+        let html = String::from_utf8_lossy(&body);
+        assert!(
+            html.contains("class=\"title\" href=\"/content/wb/"),
+            "{html}"
+        );
+        assert!(html.contains("class=\"snippet\""), "{html}");
+    }
+
+    /// The paths of the results on a page, in order (`book/entry`).
+    fn result_paths(html: &str) -> Vec<String> {
+        html.split("<a class=\"title\" href=\"/content/")
+            .skip(1)
+            .filter_map(|t| t.split('"').next())
+            .map(|p| {
+                let p = p.replace("&amp;", "&");
+                percent_encoding::percent_decode_str(&p)
+                    .decode_utf8_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    /// testdata/search_queries.tsv: what people type, and the page that has to
+    /// come first. docs/SEARCH.md has the same table with 1.1.0's results.
+    #[tokio::test]
+    async fn search_queries() {
+        let books: Vec<(&str, &str)> = [
+            ("climate.zim", "climate"),
+            ("fmhy.zim", "fmhy"),
+            ("wikibooks_be_old.zim", "wikibooks_be_old"),
+        ]
+        .into_iter()
+        .filter(|(f, _)| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures")
+                .join(f)
+                .exists()
+        })
+        .collect();
+        let Some(app) = app_many(&books) else { return };
+        let has = |b: &str| books.iter().any(|(_, n)| *n == b);
+        let enc = |s: &str| {
+            percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+        };
+        let mut wrong = Vec::new();
+        let mut asked = 0;
+        for line in include_str!("../testdata/search_queries.tsv")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+        {
+            let [_, scope, query, expected] = line.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("four columns: {line}");
+            };
+            if (scope != "*" && !has(scope))
+                || (expected != "-" && !has(expected.split('/').next().unwrap()))
+            {
+                continue;
+            }
+            asked += 1;
+            let mut url = format!("/search?pattern={}", enc(query));
+            if scope != "*" {
+                url.push_str(&format!("&books.name={scope}"));
+            }
+            let (st, _, body) = get(&app, &url, None).await;
+            assert_eq!(st, StatusCode::OK, "{query}");
+            let first = result_paths(&String::from_utf8_lossy(&body))
+                .into_iter()
+                .next()
+                .unwrap_or("-".into());
+            let first = first.trim_end_matches(".html");
+            // `book/*end`: any page of the book ending like this.
+            let good = match expected.split_once('*') {
+                Some((start, end)) => first.starts_with(start) && first.ends_with(end),
+                None => first == expected,
+            };
+            if !good {
+                wrong.push(format!("{query} ({scope}): {first}, not {expected}"));
+            }
+        }
+        assert!(asked > 0, "no query fits the fixtures");
+        assert!(wrong.is_empty(), "{} of {asked}: {wrong:#?}", wrong.len());
+    }
+
+    /// Pages follow on from each other: nothing twice, nothing skipped, and the
+    /// last one is where the count says.
+    #[tokio::test]
+    async fn search_paging() {
+        let Some(app) = app_with("climate.zim", "climate") else {
+            return;
+        };
+        for query in ["glaciers", "hurricane"] {
+            let mut seen = Vec::new();
+            let mut start = 0;
+            let total = loop {
+                let url = format!("/search?pattern={query}&pageLength=40&start={start}");
+                let (_, _, body) = get(&app, &url, None).await;
+                let html = String::from_utf8_lossy(&body).into_owned();
+                let page = result_paths(&html);
+                assert!(!page.is_empty(), "{url}");
+                seen.extend(page);
+                start += 40;
+                if !html.contains("rel=\"next\"") {
+                    let count = html.split(" of ").nth(1).unwrap();
+                    let count = count.split('<').next().unwrap().replace(',', "");
+                    break count.trim().parse::<usize>().unwrap();
+                }
+            };
+            assert_eq!(seen.len(), total, "{query}: the count is true");
+            let unique: std::collections::HashSet<_> = seen.iter().collect();
+            assert_eq!(unique.len(), total, "{query}: nothing twice");
+        }
+    }
+
+    /// Odd input finds something or says it found nothing; never an error page.
+    #[tokio::test]
+    async fn search_odd_input() {
+        let Some(app) = app_with("climate.zim", "climate") else {
+            return;
+        };
+        for q in [
+            "the",
+            "a",
+            "+",
+            "-",
+            "AND",
+            "NOT+ice",
+            "%22",
+            "%00",
+            "%22%22",
+            "(",
+            "%F0%9F%98%80",
+            "*",
+            "ice*",
+            "%20",
+            "x:y",
+            "%22no+such+phrase%22",
+            "zzqqxx+qqzzxx",
+        ] {
+            let (st, _, body) = get(&app, &format!("/search?pattern={q}"), None).await;
+            assert_eq!(st, StatusCode::OK, "{q}");
+            let html = String::from_utf8_lossy(&body);
+            assert!(!html.contains("class=\"error\""), "{q}: {html}");
+        }
+        // An excluded word stays excluded, in titles too.
+        let (_, _, body) = get(&app, "/search?pattern=climate+-change&pageLength=140", None).await;
+        let paths = result_paths(&String::from_utf8_lossy(&body));
+        assert!(!paths.is_empty() && !paths.contains(&"climate/Climate_change".into()));
+        // Words that aren't their own stem are marked too (`climat`, `chang`).
+        let (_, _, body) = get(&app, "/search?pattern=climate+change", None).await;
+        let html = String::from_utf8_lossy(&body).to_lowercase();
+        assert!(html.contains("<mark>climate</mark>") && html.contains("<mark>change</mark>"));
+        // A misspelt word is replaced, and the page says so.
+        let (_, _, body) = get(&app, "/search?pattern=permafost", None).await;
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("<strong>permafrost</strong>"), "{html}");
+        // No page has them all: some of the words will do, and the page says so.
+        let (_, _, body) = get(&app, "/search?pattern=permafrost+thunberg+gaia+ipcc", None).await;
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("No page has all of these words"), "{html}");
+    }
+
+    /// Suggestions: the exact title first, then titles that start like it;
+    /// synonyms, words inside a title and typing mistakes find the page too.
+    #[tokio::test]
+    async fn suggestion_order() {
+        let Some(app) = app_with("climate.zim", "climate") else {
+            return;
+        };
+        for (term, path) in [
+            ("climate change", "Climate_change"),
+            ("CLIMATE CHANGE", "Climate_change"),
+            ("ipcc", "Intergovernmental_Panel_on_Climate_Change"),
+            ("thunberg", "Greta_Thunberg"),
+            ("corinne le quere", "Corinne_Le_Quéré"),
+            ("permafost", "Permafrost"),
+        ] {
+            let url = format!("/suggest?content=climate&term={}", term.replace(' ', "+"));
+            let (st, _, body) = get(&app, &url, None).await;
+            assert_eq!(st, StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let first = v[0]["path"].as_str().unwrap_or("nothing");
+            assert_eq!(first.trim_end_matches(".html"), path, "{term}: {v}");
+            assert_eq!(v.as_array().unwrap().last().unwrap()["kind"], "pattern");
+        }
     }
 
     /// The OPDS catalog (v2 + v1 legacy) against a single book.
@@ -2287,7 +2267,7 @@ mod http_tests {
             return;
         };
 
-        // Both books selected by name: hits from each are merged by percent
+        // Both books selected by name: hits from each are in one list
         // and each hit is labelled with its book.
         let (st, _, body) = get(
             &app,
@@ -2299,6 +2279,11 @@ mod http_tests {
         let html = String::from_utf8_lossy(&body);
         assert!(html.contains("/content/fmhy.net/"), "fmhy hits: {html}");
         assert!(html.contains("/content/climate/"), "climate hits: {html}");
+
+        assert!(
+            html.contains("id=\"by-book\""),
+            "narrow to one book: {html}"
+        );
 
         // The RSS form of the merged search is also valid and spans both books.
         let (_, _, body) = get(

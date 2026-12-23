@@ -25,7 +25,9 @@ trustworthy — not a web app, not a dashboard.
    style-isolated **top bar** (library · book · search in book · random ·
    theme) injected before `</body>`, with the page pushed down by its 44px
    height; and, in dark mode, a **darkening filter** over the book (see
-   "Theme" below). Nothing else on the page is touched.
+   "Theme" below). Nothing else on the page is touched. (The bar has since
+   moved out of the book into the viewer page; see "Book viewer".) Phones get
+   no further exception; "Phones" below says why.
 4. **Legible before pretty.** Reading-length line measure, generous leading,
    real type scale. Colour is used sparingly and always has a non-colour cue
    (never colour alone for state).
@@ -116,7 +118,8 @@ Books without an illustration get their initial on a plain grey tile.
 ## Components
 
 - **Header (every page):** "arkw" wordmark → compact search field (every page
-  but home, which has its own big one) → "Light Auto Dark" (right). A 1px ink
+  but home, which has its own big one; on results it holds the query and the
+  book selection) → "Light Auto Dark" (right). A 1px ink
   rule underneath. Not sticky, no blur.
 - **Home** — the user's choice *"all of them, with search-first leading"*:
   1. **search**: a full-width search box with a plain "Search" button, and
@@ -171,7 +174,50 @@ Books without an illustration get their initial on a plain grey tile.
     theme switch's return link.
 - **Footer:** version · source link (AGPL-3.0 §13 obligation — keep).
 - **Error page:** status code in mono, reason, message, "Back to the
-  library" button. Rendered with the reader's theme (task-local context).
+  library" button. In the viewer's frame (`Sec-Fetch-Dest: iframe`) it has no
+  header or footer, and the button leaves the frame. Rendered with the reader's theme (task-local context).
+
+## Phones
+
+Two blocks at the end of `style.css`, on purpose separate:
+- **Fingers** (`pointer: coarse`, or narrow): 44px targets and 16px inputs. This
+  also covers landscape phones and tablets, which are wide enough for the
+  desktop layout.
+- **Small screens** (≤ 40rem): the layout changes.
+
+Desktop rules are not touched by either.
+
+- **Book bar:** one 44px line, because each line of chrome is taken from the book
+  for good. `arkw / icon Title… · search icon · Menu`.
+  - *Search* is the icon until it has focus; then the field covers the bar. The
+    real `<input>` lies transparent over the icon, so a tap focuses it and
+    `:focus-within` does the rest: no script.
+  - *Menu* is an HTML `popover` with Random and the theme switch. On wide screens
+    the same element is laid out inline while closed (author CSS overrides the
+    browser's `display: none`), so there is one copy of the markup.
+    `<details>` can't do that: its content can't be shown while closed in all
+    supported browsers.
+- **Filters:** the label shares the line with its values. A row with more than 10
+  values becomes one line that scrolls by itself, with the current choice first;
+  otherwise the languages of a large library push the books off the screen.
+- **Results:** title matches stay below the full-text results, with a jump link at
+  the top.
+- **Suggestions:** the list's height follows `visualViewport` (in `suggest.js`),
+  because the on-screen keyboard is invisible to CSS.
+- **Focus:** no `autofocus`; `home.js` focuses the search only with a mouse.
+- **Safe areas:** no `viewport-fit=cover`, so the browser keeps the page clear of
+  the notch. Adding it would mean handling `env(safe-area-inset-*)` everywhere.
+- **`theme-color`** equals `--bg` (tested), one value when the theme is forced.
+
+**Wide tables in books are left alone.** Measured at 360px on 96 random pages of
+the fixtures: Wikipedia and fmhy pages fit; a few old Wikibooks pages have a table
+or code up to 800px wide. There the book's page scrolls sideways inside its frame,
+as it does in any browser, while its text still wraps to the screen and arkw's bar
+stays put. The usual fix (`table{display:block;overflow-x:auto}`) breaks tables
+used for layout, which old books are full of, so it isn't worth a third exception.
+
+Known: a book with its own dark mode (fmhy) turns light when the phone itself is
+dark, because it darkens itself and arkw's filter then inverts it. Same on desktop.
 
 ## The homepage decision (resolved)
 
@@ -184,3 +230,5 @@ planned is covered by the viewer: the book's own main page, under arkw's bar.
 
 
 _Updated in [session-004](memory/sessions/session-004-2026-12-05.md) — 2026-12-05 (gallery view, merged Other bucket, Wikipedia-first shelf order)._
+
+_Updated in [session-005](memory/sessions/session-005-2026-12-23.md) — 2026-12-23 (phones)._

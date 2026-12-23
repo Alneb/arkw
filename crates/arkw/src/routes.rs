@@ -73,6 +73,7 @@ pub fn router(state: AppState) -> Router {
         .merge(catalog::router())
         .route("/_arkw/style.css", get(style_css))
         .route("/_arkw/viewer.js", get(|| async { js(views::VIEWER_JS) }))
+        .route("/_arkw/home.js", get(|| async { js(views::HOME_JS) }))
         .route("/_arkw/forward.js", get(|| async { js(views::FORWARD_JS) }))
         .route("/_arkw/suggest.js", get(|| async { js(views::SUGGEST_JS) }))
         .route("/_arkw/favicon.svg", get(favicon))
@@ -398,7 +399,7 @@ fn wants_viewer(h: &HeaderMap) -> bool {
 /// navigations may be sent to an external site — never an image or a script,
 /// or an offline archive would silently call out (trackers included).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Dest {
+pub(crate) enum Dest {
     /// A whole page: address bar, link, new tab.
     Page,
     /// The viewer's frame.
@@ -408,7 +409,7 @@ enum Dest {
 }
 
 impl Dest {
-    fn of(h: &HeaderMap) -> Dest {
+    pub(crate) fn of(h: &HeaderMap) -> Dest {
         match h.get("sec-fetch-dest").and_then(|v| v.to_str().ok()) {
             Some("document") => Dest::Page,
             Some("iframe") | Some("frame") => Dest::Frame,
@@ -1816,6 +1817,67 @@ mod http_tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(h[header::CONTENT_TYPE], "image/svg+xml");
         assert!(String::from_utf8_lossy(&body).starts_with("<svg"));
+    }
+
+    /// The phone layout's markup: what the stylesheet folds, shows and hides.
+    #[tokio::test]
+    async fn phone_markup() {
+        let Some(app) = app() else { return };
+        let page = |uri: String, hdr: Option<(&'static str, &'static str)>| {
+            let app = app.clone();
+            async move { String::from_utf8(get(&app, &uri, hdr).await.2).unwrap() }
+        };
+
+        // Random and the theme switch fold behind "Menu" (a popover: no JS).
+        let html = page(format!("/viewer/{BOOK}"), None).await;
+        let (bar, menu) = html
+            .split_once("<div id=\"barmenu\" popover>")
+            .expect("the menu");
+        assert!(bar.contains("popovertarget=\"barmenu\""), "{bar}");
+        let (menu, _) = menu.split_once("</div>").unwrap();
+        assert!(menu.contains("class=\"random\"") && menu.contains("class=\"seg\""));
+
+        // The toolbar colour follows a forced theme, in the viewer too.
+        for uri in ["/".to_string(), format!("/viewer/{BOOK}")] {
+            let html = page(uri, Some(("cookie", "arkw_theme=dark"))).await;
+            assert!(html.contains("<meta name=\"theme-color\" content=\"#161616\">"));
+        }
+
+        // Home takes focus by script, on computers only: `autofocus` raises
+        // the on-screen keyboard over the books.
+        let html = page("/".into(), None).await;
+        assert!(!html.contains("autofocus") && html.contains("/_arkw/home.js"));
+        assert_eq!(get(&app, "/_arkw/home.js", None).await.0, StatusCode::OK);
+
+        // Under the viewer's bar a missing page brings no second bar, and its
+        // way out leaves the frame. On its own it has the full chrome.
+        let missing = format!("/content/{BOOK}/no-such-page");
+        let html = page(missing.clone(), Some(("sec-fetch-dest", "iframe"))).await;
+        assert!(!html.contains("<header class=\"top\"") && !html.contains("<footer"));
+        assert!(html.contains("href=\"/\" target=\"_top\""), "{html}");
+        let html = page(missing, None).await;
+        assert!(html.contains("<header class=\"top\"") && html.contains("<footer"));
+
+        // Results hold the query and the book, and point at the title matches
+        // that sit below them on a narrow screen.
+        let html = page("/search?pattern=beginners&books.name=fmhy.net".into(), None).await;
+        let (head, _) = html.split_once("</header>").unwrap();
+        assert!(
+            head.contains("name=\"pattern\" value=\"beginners\""),
+            "{head}"
+        );
+        assert!(
+            head.contains("name=\"books.name\" value=\"fmhy.net\""),
+            "{head}"
+        );
+        assert_eq!(
+            html.contains("href=\"#titles\""),
+            html.contains("id=\"titles\"") && html.contains("class=\"results\"")
+        );
+        assert!(html.contains("href=\"/search?pattern=beginners\""), "widen");
+        // The query is text, never markup.
+        let html = page("/search?pattern=%22%3E%3Cb%3E".into(), None).await;
+        assert!(html.contains("value=\"&quot;&gt;&lt;b&gt;\""), "{html}");
     }
 
     /// Public openzim fixture (fetch-test-zims.sh): a modern Wikipedia ZIM

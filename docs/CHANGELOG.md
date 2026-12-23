@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+**Phones**
+- **The book bar fits.** It needed 478px, so on every phone the theme switch
+  was cut off, the book's title vanished and its icon was half covered. On
+  narrow screens it is now one line: arkw / title · search · Menu. The search
+  icon opens a field over the whole bar; Menu holds Random and the theme. Both
+  work without JavaScript.
+- **Gallery** covers sit inside their tiles again.
+- Touch targets are about 44px, and search fields are 16px, so an iPhone no
+  longer zooms into them.
+- Suggestions use the full width, stay above the on-screen keyboard, and picking
+  one puts the keyboard away.
+- The home page no longer takes focus (and raises the keyboard) on touch screens.
+- "Matching titles" can be reached from the top of the results instead of only
+  by scrolling past all of them.
+- Long words and addresses wrap instead of making the page scroll sideways.
+- The browser's own toolbar takes the page's colour, forced themes included.
+
+**Everywhere**
+- `/viewer/{book}/{page}#section` goes to the section. It used to open the top of
+  the page and drop the `#section` from the address.
+- A page missing from a book no longer shows a second arkw bar under the first,
+  and its "Back to the library" no longer opens the library inside the book.
+- The search field on the results page keeps the query and the book searched;
+  "Search all books" widens it.
+
 ## 1.1.0 — 2026-12-05
 
 Home-page refinements.

@@ -44,9 +44,9 @@ html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--fg);
   font: var(--t-md)/1.5 var(--font);
-  min-height: 100vh; display: flex; flex-direction: column;
+  min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column;
 }
-main { flex: 1; width: 100%; max-width: var(--measure-wide); margin: 0 auto; padding: var(--s-6) var(--s-6) 0; }
+main { flex: 1; width: 100%; max-width: var(--measure-wide); margin: 0 auto; padding: var(--s-6) var(--s-6) 0; overflow-wrap: anywhere; }
 
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -84,7 +84,7 @@ form.search, form.hero-search {
 }
 form.search:focus-within, form.hero-search:focus-within { border-color: var(--accent); outline: 1px solid var(--accent); }
 form.search input, form.hero-search input {
-  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit;
+  flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit;
 }
 form.search input::placeholder, form.hero-search input::placeholder { color: var(--muted); }
 form.search { flex: 1; max-width: 26rem; padding: 0 var(--s-2); height: 2rem; font-size: var(--t-sm); }
@@ -155,7 +155,7 @@ ul.books.gallery {
 ul.books.gallery > li { border-bottom: 0; }
 ul.books.gallery a.book {
   grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center;
-  gap: var(--s-2); height: 100%; padding: var(--s-4) var(--s-3);
+  gap: var(--s-2); height: 100%; align-content: start; padding: var(--s-4) var(--s-3);
   border: 1px solid var(--line); border-radius: var(--r);
 }
 ul.books.gallery .cover { width: 56px; height: 56px; }
@@ -173,9 +173,11 @@ ul.books.gallery .facts {
 /* ── search results ─────────────────────────────────────────────────────── */
 header.results-head { margin: var(--s-2) 0 var(--s-6); padding-bottom: var(--s-2); border-bottom: 1px solid var(--line); }
 .scope { color: var(--fg); font-weight: 600; }
+a.jump { display: inline-block; font-size: var(--t-sm); }
 .results-layout { display: grid; gap: var(--s-8); grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 56rem) {
   .results-layout:has(aside.titles):has(.results-main) { grid-template-columns: minmax(0, 1fr) 15rem; }
+  a.jump { display: none; }
 }
 ol.results { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--s-6); }
 li.result { max-width: var(--measure-prose); }
@@ -216,7 +218,7 @@ footer.site a { color: inherit; text-decoration: underline; }
 body.viewer { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
 nav.bookbar {
   flex: none; display: flex; align-items: center; gap: var(--s-2);
-  height: 2.5rem; padding: 0 var(--s-3);
+  position: relative; height: 2.5rem; padding: 0 var(--s-3);
   border-bottom: 1px solid var(--line-2); font-size: var(--t-sm);
 }
 nav.bookbar .brand { font-size: var(--t-md); }
@@ -225,25 +227,103 @@ a.book-link { display: flex; align-items: center; gap: var(--s-2); min-width: 0;
 a.book-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 nav.bookbar form.search { height: 1.8rem; margin-left: auto; max-width: 24rem; }
 nav.bookbar .seg { margin-left: var(--s-2); }
+/* Random + theme: a popover only so that phones can fold them behind "Menu"
+   without JavaScript. Closed, it is laid out inline like the rest of the bar;
+   "Menu" and the closed popover swap in the small-screen block below. */
+nav.bookbar .more { display: none; }
+#barmenu:not(:popover-open) {
+  display: flex; align-items: center; gap: var(--s-2); flex: none;
+  position: static; margin: 0; padding: 0; border: 0; background: none; color: inherit; overflow: visible;
+}
+#barmenu:popover-open {
+  position: fixed; inset: 2.75rem 0 auto auto; margin: 0; padding: var(--s-1) var(--s-2);
+  display: flex; flex-direction: column; align-items: flex-start;
+  border: 1px solid var(--line-2); background: var(--bg); color: var(--fg); font-size: var(--t-md);
+}
+#barmenu:popover-open .seg { margin: 0; font-size: inherit; }
+#barmenu:popover-open a.random { padding: 0 var(--s-2); }
 /* search-as-you-type (suggest.js): a plain list under the book search */
 nav.bookbar form.search { position: relative; }
 ul.suggest {
   position: absolute; top: calc(100% + 2px); left: 0; right: 0; z-index: 20;
   list-style: none; margin: 0; padding: 2px 0; background: var(--bg);
   border: 1px solid var(--line-2); border-radius: var(--r); font-size: var(--t-sm);
+  overflow-y: auto; overscroll-behavior: contain;
 }
 ul.suggest li { padding: .3rem .6rem; cursor: pointer; color: var(--fg); }
 ul.suggest li:hover, ul.suggest li[aria-selected] { background: var(--hover); }
 ul.suggest li:last-child { color: var(--muted); }
 iframe#book { flex: 1; width: 100%; border: 0; display: block; background: #fff; }
 
+/* ── fingers: a phone either way up, a tablet ───────────────────────────── */
+/* 44px targets, and 16px inputs: iPhones zoom the whole page into anything
+   smaller. The width is there for phones that report a stylus as pointer. */
+@media (pointer: coarse), (max-width: 40rem) {
+  form.search { height: 2.75rem; font-size: 1rem; }
+  form.hero-search { height: 3rem; }
+  .btn { min-height: 2.75rem; }
+
+  header.top { padding-block: 0; min-height: 3.25rem; }
+  .brand, .seg a, a.chip, .shelf-head a, a.from, a.jump, section.hits li a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+  .seg { gap: 0; margin-right: calc(-1 * var(--s-2)); }
+  .seg a { justify-content: center; min-width: 2.75rem; padding: 0 var(--s-2); }
+  footer.site a { padding-block: .9rem; }
+
+  nav.filters { gap: 0; }
+  .chips { align-items: center; gap: 0; }
+  a.chip { padding: 0 .6rem; }
+  .shelf-head { align-items: center; padding: 0; }
+
+  .results-head p.note { margin-block: var(--s-1); }
+  ol.results { gap: var(--s-4); }
+  a.title { padding: .6rem 0; }
+  section.hits li { padding: 0; }
+  section.hits li a { display: flex; }
+
+  nav.bookbar { height: calc(2.75rem + 1px); }
+  nav.bookbar form.search { height: 2.25rem; }
+  a.book-link, a.random { min-height: 2.75rem; min-width: 2.75rem; }
+  a.random { display: flex; align-items: center; justify-content: center; }
+  ul.suggest li { display: flex; align-items: center; min-height: 2.75rem; padding: .3rem var(--s-4); font-size: 1rem; }
+}
+
 /* ── small screens ──────────────────────────────────────────────────────── */
 @media (max-width: 40rem) {
-  header.top { padding: var(--s-2) var(--s-4); gap: var(--s-3); flex-wrap: wrap; }
-  header.top form.search { order: 3; max-width: none; flex-basis: 100%; }
+  header.top { padding-inline: var(--s-4); column-gap: var(--s-3); flex-wrap: wrap; }
+  header.top form.search { order: 3; max-width: none; flex-basis: 100%; margin-bottom: var(--s-2); }
   main { padding: var(--s-4) var(--s-4) 0; }
-  a.book { grid-template-columns: 40px minmax(0, 1fr); }
-  .facts { grid-column: 2; flex-direction: row; flex-wrap: wrap; gap: 0 var(--s-3); align-items: baseline; }
-  .chips-label { min-width: 100%; }
-  a.book-link span, nav.bookbar .sep { display: none; }
+  footer.site { padding-inline: var(--s-4); }
+  section.hero { margin: 0 0 var(--s-4); }
+
+  .chips-label { min-width: 4.4rem; }
+  /* Many values (languages, mostly) would push the books off the screen: then
+     one line that scrolls by itself, the current choice first so it shows. */
+  .chips:has(a.chip:nth-of-type(11)) { flex-wrap: nowrap; overflow-x: auto; margin-right: calc(-1 * var(--s-4)); }
+  .chips:has(a.chip:nth-of-type(11)) > * { flex: none; }
+  .chips:has(a.chip:nth-of-type(11)) > .chips-label { order: -2; }
+  .chips:has(a.chip:nth-of-type(11)) > [aria-current] { order: -1; }
+
+  /* List rows only: the gallery's tiles keep their own single column. */
+  ul.books:not(.gallery) a.book { grid-template-columns: 40px minmax(0, 1fr); padding-inline: 0; }
+  ul.books:not(.gallery) .facts { grid-column: 2; flex-direction: row; flex-wrap: wrap; gap: 0 var(--s-3); align-items: baseline; }
+  ul.books.gallery { grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); }
+
+  /* Book bar: arkw / title · search · Menu, on one line. The search is its
+     icon until focused, then it covers the bar. Focus alone does it (the
+     field lies unseen over the icon), so it needs no JavaScript. */
+  nav.bookbar { gap: 0; padding: 0 var(--s-1) 0 var(--s-3); }
+  nav.bookbar .sep { margin: 0 var(--s-2); }
+  a.book-link { flex: 1; }
+  nav.bookbar form.search { flex: none; width: 2.75rem; height: 100%; margin: 0; padding: 0; border: 0; justify-content: center; color: var(--fg); }
+  nav.bookbar form.search:not(:focus-within) input[type="search"] { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+  nav.bookbar form.search:focus-within {
+    position: absolute; inset: 0; z-index: 1; width: auto; max-width: none;
+    padding: 0 var(--s-3); border-radius: 0; outline-offset: -1px;
+  }
+  ul.suggest { top: 100%; border-width: 0 0 1px; border-radius: 0; }
+  nav.bookbar .more {
+    display: block; height: 100%; min-width: 2.75rem; padding: 0 var(--s-2);
+    border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer;
+  }
+  #barmenu:not(:popover-open) { display: none; }
 }

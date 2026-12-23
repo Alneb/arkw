@@ -130,14 +130,48 @@ fn theme_switch(ctx: &RequestCtx) -> Markup {
 /// point the theme switch's "come back" at the current page. Runs on every
 /// frame load AND on a short poll, because single-page apps (VitePress:
 /// fmhy) change pages with `history.pushState`, which fires no load event.
+///
+/// The viewer's own `#section` never reaches the server, so the frame starts
+/// without it: hand it over once the page is there (and mirror nothing until
+/// then, or the address bar would lose it). It also closes the phone menu
+/// when a page loads or the book is tapped — a tap in a frame is not a tap
+/// outside the popover, so the browser alone would leave it open.
 pub const VIEWER_JS: &str = "\
-(()=>{const f=document.getElementById('book');let last='';\
+(()=>{const f=document.getElementById('book');let last='',hash=location.hash;\
 const sync=()=>{try{const l=f.contentWindow.location;if(!l.pathname.startsWith('/content/'))return;\
+if(hash){if(f.contentDocument.readyState!=='complete')return;if(!l.hash)l.replace(l.href+hash);hash='';}\
 const v='/viewer/'+l.pathname.slice(9)+l.search+l.hash;const t=f.contentDocument.title;\
 if(v===last&&(!t||document.title===t+' · arkw'))return;last=v;\
 history.replaceState(null,'',v);if(t)document.title=t+' · arkw';\
 for(const a of document.querySelectorAll('.seg a')){const u=new URL(a.href);u.searchParams.set('back',v);a.href=u;}\
-}catch(e){}};f.addEventListener('load',sync);setInterval(sync,400);})();";
+}catch(e){}};f.addEventListener('load',sync);setInterval(sync,400);\
+const m=document.getElementById('barmenu'),shut=()=>{if(m.matches(':popover-open'))m.hidePopover();};\
+f.addEventListener('load',shut);addEventListener('blur',shut);})();";
+
+/// Page background, light | dark: `--bg` in style.css. A phone paints its own
+/// toolbar in `theme-color`, so the two must match (`theme_color_matches_css`).
+const BG_LIGHT: &str = "#ffffff";
+const BG_DARK: &str = "#161616";
+
+/// What every arkw page has in its `<head>`. No `viewport-fit=cover`: without
+/// it the browser itself keeps the page clear of notches and rounded corners.
+fn head_common(title: &str, theme: Theme) -> Markup {
+    html! {
+        meta charset="utf-8";
+        meta name="viewport" content="width=device-width, initial-scale=1";
+        title { (title) " · arkw" }
+        link rel="stylesheet" href="/_arkw/style.css";
+        link rel="icon" type="image/svg+xml" href="/_arkw/favicon.svg";
+        @match theme {
+            Theme::Light => { meta name="theme-color" content=(BG_LIGHT); }
+            Theme::Dark => { meta name="theme-color" content=(BG_DARK); }
+            Theme::Auto => {
+                meta name="theme-color" media="(prefers-color-scheme: light)" content=(BG_LIGHT);
+                meta name="theme-color" media="(prefers-color-scheme: dark)" content=(BG_DARK);
+            }
+        }
+    }
+}
 
 /// The book viewer: arkw's bar (library · book · search in book · random ·
 /// theme) above a full-height frame showing the book page at `src`.
@@ -147,13 +181,7 @@ pub fn viewer(book: &Book, src: &str) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" data-theme=(ctx.theme.as_str()) {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (title) " · arkw" }
-                link rel="stylesheet" href="/_arkw/style.css";
-                link rel="icon" type="image/svg+xml" href="/_arkw/favicon.svg";
-            }
+            head { (head_common(title, ctx.theme)) }
             body.viewer {
                 nav.bookbar aria-label="arkw" {
                     a.brand href="/" title="Library" { "arkw" }
@@ -167,11 +195,17 @@ pub fn viewer(book: &Book, src: &str) -> Markup {
                     form.search action="/search" method="get" role="search" {
                         (PreEscaped(icon::SEARCH))
                         input type="hidden" name="books.name" value=(book.name);
-                        input type="search" name="pattern" data-suggest=(book.name)
+                        input type="search" name="pattern" data-suggest=(book.name) enterkeyhint="search"
                             placeholder=(format!("Search {title}…")) aria-label=(format!("Search {title}"));
                     }
-                    a.random href=(format!("/random?content={}", enc(&book.name))) target="book" rel="nofollow" { "Random" }
-                    (theme_switch(&ctx))
+                    // On a phone these fold behind "Menu"; style.css lays the
+                    // popover out inline where there is room. Plain HTML: it
+                    // opens without JavaScript.
+                    button.more type="button" popovertarget="barmenu" { "Menu" }
+                    div #barmenu popover {
+                        a.random href=(format!("/random?content={}", enc(&book.name))) target="book" rel="nofollow" { "Random" }
+                        (theme_switch(&ctx))
+                    }
                 }
                 // Sandboxed only to withhold *scripted* top-level navigation:
                 // some sites ship a frame-buster (fmhy.net:
@@ -192,42 +226,67 @@ pub fn viewer(book: &Book, src: &str) -> Markup {
 
 // ── arkw's own pages ───────────────────────────────────────────────────────
 
-/// The shared page chrome. `header_search` shows the compact search field in
-/// the top bar — on for every page except the home page, which leads with its
-/// own search hero instead (so the field is never shown twice).
-fn page(title: &str, header_search: bool, body: Markup) -> Markup {
+/// The compact search field in the top bar.
+enum HeaderSearch<'a> {
+    /// Home leads with its own search hero: never show the field twice.
+    Hidden,
+    Blank,
+    /// On results: holds the query and keeps its book selection, so a typo is
+    /// corrected rather than retyped (on a phone keyboard that matters).
+    Refine(&'a SearchResults),
+}
+
+impl HeaderSearch<'_> {
+    fn render(&self) -> Markup {
+        let r = match self {
+            HeaderSearch::Hidden => return html! {},
+            HeaderSearch::Blank => None,
+            HeaderSearch::Refine(r) => Some(*r),
+        };
+        let query = r.map_or("", |r| r.pattern.as_str());
+        let scope = r.and_then(|r| r.label.as_deref());
+        let params = r.map_or(&[][..], |r| r.select_params.as_slice());
+        let prompt = scope.map_or("Search all books".into(), |s| format!("Search {s}"));
+        html! {
+            form.search action="/search" method="get" role="search" {
+                (PreEscaped(icon::SEARCH))
+                @for (k, v) in params { input type="hidden" name=(k) value=(v); }
+                input type="search" name="pattern" value=[(!query.is_empty()).then_some(query)]
+                    placeholder=(format!("{prompt}…")) aria-label=(prompt) enterkeyhint="search";
+            }
+        }
+    }
+}
+
+/// The shared page chrome. Inside the viewer's frame (a missing page, a link
+/// that leaves the archive) only the body is drawn: arkw's bar is already
+/// above it.
+fn page(title: &str, search: HeaderSearch, body: Markup) -> Markup {
     let ctx = theme::current();
     html! {
         (DOCTYPE)
         html lang="en" data-theme=(ctx.theme.as_str()) {
             head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (title) " · arkw" }
-                link rel="stylesheet" href="/_arkw/style.css";
-                link rel="icon" type="image/svg+xml" href="/_arkw/favicon.svg";
-                meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f7f9";
-                meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c0c10";
+                (head_common(title, ctx.theme))
                 // Browsers offer "add search engine" from this.
                 link rel="search" type="application/opensearchdescription+xml" title="arkw" href="/search/searchdescription.xml";
             }
             body {
-                header.top {
-                    a.brand href="/" { "arkw" }
-                    @if header_search {
-                        form.search action="/search" method="get" role="search" {
-                            (PreEscaped(icon::SEARCH))
-                            input type="search" name="pattern" placeholder="Search all books…" aria-label="Search all books";
-                        }
+                @if !ctx.framed {
+                    header.top {
+                        a.brand href="/" { "arkw" }
+                        (search.render())
+                        (theme_switch(&ctx))
                     }
-                    (theme_switch(&ctx))
                 }
                 main { (body) }
                 // AGPL-3.0 §13: offer the source to everyone using the service.
-                footer.site {
-                    "arkw " (env!("CARGO_PKG_VERSION")) " · "
-                    a href=(env!("CARGO_PKG_REPOSITORY")) { "source" }
-                    " (AGPL-3.0)"
+                @if !ctx.framed {
+                    footer.site {
+                        "arkw " (env!("CARGO_PKG_VERSION")) " · "
+                        a href=(env!("CARGO_PKG_REPOSITORY")) { "source" }
+                        " (AGPL-3.0)"
+                    }
                 }
             }
         }
@@ -334,15 +393,16 @@ pub fn home(lib: &Library, q: &HomeQuery) -> Markup {
 
     page(
         "Library",
-        false,
+        HeaderSearch::Hidden,
         html! {
             section.hero {
                 form.hero-search action="/search" method="get" role="search" {
                     input type="search" name="pattern"
                         placeholder=(format!("Search {n} {books}…"))
-                        aria-label="Search all books" autofocus;
+                        aria-label="Search all books" enterkeyhint="search";
                     button type="submit" { "Search" }
                 }
+                script src="/_arkw/home.js" {}
                 p.hero-sub {
                     (n) " " (books)
                     @if articles > 0 { " · " (thousands(articles)) " articles" }
@@ -402,6 +462,13 @@ pub fn home(lib: &Library, q: &HomeQuery) -> Markup {
         },
     )
 }
+
+/// Ready to type on a computer; not on a touch screen, where focus would throw
+/// the on-screen keyboard over the shelf (which is what `autofocus` did).
+/// Served as `/_arkw/home.js`.
+pub const HOME_JS: &str = "\
+if(matchMedia('(hover:hover) and (pointer:fine)').matches)\
+document.querySelector('.hero-search input').focus({preventScroll:true});";
 
 /// `/` with the given filters and layout (any may be absent; `view` is left off
 /// for the default list, so a plain link stays `/`).
@@ -548,7 +615,7 @@ pub fn search(r: &SearchResults) -> Markup {
     let multi = r.multi;
     page(
         &format!("Search: {}", r.pattern),
-        true,
+        HeaderSearch::Refine(r),
         html! {
             header.results-head {
                 h1 {
@@ -561,7 +628,13 @@ pub fn search(r: &SearchResults) -> Markup {
                     @if let Some(s) = &r.label {
                         @if !r.hits.is_empty() { " · " }
                         "in " span.scope { (s) }
+                        " · " a href=(format!("/search?pattern={}", enc(&r.pattern))) { "Search all books" }
                     }
+                }
+                // Stacked below the results on narrow screens: a way there
+                // that isn't scrolling past all of them.
+                @if !r.hits.is_empty() && !r.title_groups.is_empty() {
+                    a.jump href="#titles" { "Matching titles ↓" }
                 }
             }
             @for e in &r.errors { p.error { (e) } }
@@ -604,7 +677,7 @@ pub fn search(r: &SearchResults) -> Markup {
                     }
                 }
                 @if !r.title_groups.is_empty() {
-                    aside.titles {
+                    aside.titles #titles {
                         @for g in &r.title_groups {
                             section.hits {
                                 h2 {
@@ -651,7 +724,7 @@ fn page_href(r: &SearchResults, start: u32) -> String {
 pub fn external_link(url: &str) -> Markup {
     page(
         "External link",
-        false,
+        HeaderSearch::Hidden,
         html! {
             section.oops {
                 p.code { "external" }
@@ -667,29 +740,35 @@ pub fn external_link(url: &str) -> Markup {
 /// `/_arkw/suggest.js`). Progressive: without it the form still submits a full
 /// search. Suggestions are inserted with `textContent` only — a hostile book
 /// title can never become markup. Title picks open in the book frame.
+/// `fit` keeps the list above an on-screen keyboard, which CSS cannot see: the
+/// keyboard shrinks only the *visual* viewport.
 pub const SUGGEST_JS: &str = r#"(()=>{
 const inp=document.querySelector('input[data-suggest]');if(!inp)return;
 const book=inp.dataset.suggest,frame=document.getElementById('book');
 const ul=document.createElement('ul');ul.className='suggest';ul.hidden=true;ul.setAttribute('role','listbox');
 inp.after(ul);inp.setAttribute('autocomplete','off');
 let t=0,seq=0,sel=-1,items=[];
+const vv=window.visualViewport;
+const fit=()=>{if(vv&&!ul.hidden)ul.style.maxHeight=Math.max(96,vv.offsetTop+vv.height-ul.getBoundingClientRect().top-8)+'px';};
+if(vv)vv.addEventListener('resize',fit);
 const enc=p=>p.split('/').map(encodeURIComponent).join('/');
-const go=s=>{ul.hidden=true;
+const go=s=>{ul.hidden=true;inp.blur();
  if(s.kind==='path'){const u='/content/'+encodeURIComponent(book)+'/'+enc(s.path);if(frame)frame.src=u;else location.href=u;}
  else{inp.form.submit();}};
 const show=()=>{ul.replaceChildren(...items.map((s,i)=>{const li=document.createElement('li');
  li.textContent=s.label;li.setAttribute('role','option');if(i===sel)li.setAttribute('aria-selected','true');
- li.addEventListener('mousedown',e=>{e.preventDefault();go(s);});return li;}));ul.hidden=!items.length;};
+ li.addEventListener('mousedown',e=>{e.preventDefault();go(s);});return li;}));ul.hidden=!items.length;fit();};
 inp.addEventListener('input',()=>{clearTimeout(t);const q=inp.value.trim();
  if(!q){items=[];show();return;}
  t=setTimeout(async()=>{const my=++seq;
   try{const r=await fetch('/suggest?content='+encodeURIComponent(book)+'&count=8&term='+encodeURIComponent(q));
-   if(!r.ok||my!==seq)return;items=await r.json();sel=-1;show();}catch(e){}},150);});
+   if(!r.ok||my!==seq||document.activeElement!==inp)return;items=await r.json();sel=-1;show();}catch(e){}},150);});
 inp.addEventListener('keydown',e=>{if(ul.hidden)return;
  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=items.length;
   sel=e.key==='ArrowDown'?(sel+1)%n:(sel-1+n)%n;show();}
  else if(e.key==='Enter'&&sel>=0){e.preventDefault();go(items[sel]);}
  else if(e.key==='Escape'){ul.hidden=true;}});
+inp.addEventListener('focus',()=>{if(items.length)show();});
 inp.addEventListener('blur',()=>setTimeout(()=>{ul.hidden=true;},150));
 })();"#;
 
@@ -702,7 +781,7 @@ pub const FORWARD_JS: &str =
 pub fn viewer_hash_forward() -> Markup {
     page(
         "Viewer",
-        true,
+        HeaderSearch::Blank,
         html! {
             script src="/_arkw/forward.js" {}
             noscript { p { a href="/" { "Go to the library" } } }
@@ -714,13 +793,14 @@ pub fn error_page(status: StatusCode, msg: &str) -> Markup {
     let reason = status.canonical_reason().unwrap_or("Error");
     page(
         reason,
-        true,
+        HeaderSearch::Blank,
         html! {
             section.oops {
                 p.code { (status.as_u16()) }
                 h1 { (reason) }
                 p { (msg) }
-                p { a.btn href="/" { "Back to the library" } }
+                // `_top`: out of the viewer's frame, never the library inside it.
+                p { a.btn href="/" target="_top" { "Back to the library" } }
             }
         },
     )
@@ -792,6 +872,36 @@ mod proofs {
 
 #[cfg(test)]
 mod tests {
+    /// The browser toolbar colour and the page's `--bg` are one colour.
+    #[test]
+    fn theme_color_matches_css() {
+        let bg = format!("light-dark({}, {})", super::BG_LIGHT, super::BG_DARK);
+        assert!(super::STYLE_CSS.contains(&format!("--bg:      {bg};")));
+    }
+
+    /// What broke or annoyed on phones, as far as the stylesheet can tell.
+    #[test]
+    fn small_screen_css() {
+        let css = super::STYLE_CSS;
+        let (_, touch) = css
+            .split_once("@media (pointer: coarse), (max-width: 40rem) {")
+            .expect("the touch block");
+        let (touch, phone) = touch
+            .split_once("@media (max-width: 40rem) {")
+            .expect("the small-screen block, after the touch block it refines");
+        // Under 16px an iPhone zooms the page into the focused field.
+        assert!(touch.contains("form.search { height: 2.75rem; font-size: 1rem; }"));
+        // The list's two-column rows must not reach the gallery's tiles: that
+        // pushed every cover out of its tile.
+        for rule in ["a.book {", ".facts {"] {
+            let scoped = format!("ul.books:not(.gallery) {rule}");
+            assert_eq!(phone.matches(rule).count(), 1, "{rule}");
+            assert!(phone.contains(&scoped), "{scoped}");
+        }
+        // Long words (URLs, German titles) wrap instead of widening the page.
+        assert!(css.contains("overflow-wrap: anywhere"));
+    }
+
     #[test]
     fn thousands() {
         assert_eq!(super::thousands(7), "7");

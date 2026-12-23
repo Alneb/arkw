@@ -18,6 +18,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
+use crate::routes::Dest;
+
 const COOKIE: &str = "arkw_theme";
 
 /// The reader's theme choice. `Auto` follows the OS (`prefers-color-scheme`).
@@ -89,6 +91,8 @@ pub struct RequestCtx {
     pub theme: Theme,
     /// Path + query of this request, for "switch theme and come back" links.
     pub here: String,
+    /// Loading in the viewer's frame, under arkw's bar.
+    pub framed: bool,
 }
 
 impl Default for RequestCtx {
@@ -96,6 +100,7 @@ impl Default for RequestCtx {
         RequestCtx {
             theme: Theme::Auto,
             here: "/".into(),
+            framed: false,
         }
     }
 }
@@ -120,6 +125,7 @@ pub async fn capture(req: Request, next: Next) -> Response {
             .path_and_query()
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "/".into()),
+        framed: Dest::of(req.headers()) == Dest::Frame,
     };
     CTX.scope(ctx, next.run(req)).await
 }

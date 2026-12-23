@@ -204,12 +204,12 @@ fn parse_counter(s: &str) -> Counts {
         };
         let mime = mime.trim();
         if mime.starts_with("text/html") {
-            c.articles += n;
+            c.articles = c.articles.saturating_add(n);
         } else if ["image/", "video/", "audio/"]
             .iter()
             .any(|p| mime.starts_with(p))
         {
-            c.media += n;
+            c.media = c.media.saturating_add(n);
         }
         pending.clear();
     }
@@ -304,8 +304,6 @@ fn classify(file_name: &str) -> Candidate {
     }
 }
 
-/// kiwix-style date alias: strip a trailing `_YYYY-MM` (or `_YYYY-MM-DD`).
-/// Returns `None` when the name carries no such suffix.
 /// Metadata comes from the (untrusted) ZIM and is copied into every page
 /// that lists the book: cap it, so a hostile file can't make each library
 /// page render megabytes. Generous for real ZIMs (titles are ~30 chars,
@@ -349,6 +347,8 @@ fn cap_metadata(m: &mut BookMeta) {
     }
 }
 
+/// kiwix-style date alias: strip a trailing `_YYYY-MM` (or `_YYYY-MM-DD`).
+/// Returns `None` when the name carries no such suffix.
 pub fn date_alias(name: &str) -> Option<&str> {
     let (base, tail) = name.rsplit_once('_')?;
     let b = tail.as_bytes();
@@ -458,6 +458,12 @@ mod tests {
         );
         assert_eq!(parse_counter(""), Counts::default());
         assert_eq!(parse_counter("garbage"), Counts::default());
+        // The numbers are the file's word: huge ones must not overflow the sum.
+        let max = u64::MAX;
+        assert_eq!(
+            parse_counter(&format!("text/html={max};text/html=1")).articles,
+            max
+        );
     }
 
     #[test]

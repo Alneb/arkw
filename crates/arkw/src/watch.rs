@@ -12,11 +12,13 @@
 //! Events are debounced: a multi-GB download emits a storm of modify events,
 //! and each rescan only needs to happen once the storm settles. A rescan is
 //! cheap anyway — unchanged files are reused, not reopened (see `library::scan`).
+//! A storm can also last for hours (a 100 GB download), so waiting is capped.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use notify::event::{AccessKind, AccessMode, EventKind};
 use notify::{RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 
@@ -24,6 +26,28 @@ use crate::library::{self, LibraryHandle};
 
 /// Quiet period after the last filesystem event before rescanning.
 const DEBOUNCE: Duration = Duration::from_secs(2);
+/// Rescan at least this often while events keep coming: without it a long
+/// download into the directory would hold up every other change until its end
+/// (the periodic rescan runs in the same loop, so it would wait too).
+const DEBOUNCE_MAX: Duration = Duration::from_secs(30);
+
+/// Did this event change anything? Opening and reading do not, and must not
+/// count: a rescan opens the directory, so it would trigger the next rescan,
+/// forever. Finishing a write does count.
+fn is_change(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Access(a) => *a == AccessKind::Close(AccessMode::Write),
+        _ => true,
+    }
+}
+
+/// Absorb events until none has come for `quiet`, or for at most `max`.
+async fn settle(rx: &mut mpsc::UnboundedReceiver<()>, quiet: Duration, max: Duration) {
+    let _ = tokio::time::timeout(max, async {
+        while let Ok(Some(())) = tokio::time::timeout(quiet, rx.recv()).await {}
+    })
+    .await;
+}
 
 /// Spawn the watcher task. Returns immediately; the task runs for the life of
 /// the process. The `notify` watcher is moved into the task to keep it alive.
@@ -31,10 +55,11 @@ pub fn spawn(dir: PathBuf, lib: LibraryHandle, rescan_every: Duration) {
     let (tx, mut rx) = mpsc::unbounded_channel::<()>();
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         match res {
-            // Any event is just a "something changed" nudge; scan decides what.
-            Ok(_) => {
+            // Any change is just a nudge; scan decides what it was.
+            Ok(ev) if is_change(&ev.kind) => {
                 let _ = tx.send(());
             }
+            Ok(_) => {}
             Err(e) => tracing::warn!("watch error: {e}"),
         }
     });
@@ -62,8 +87,7 @@ pub fn spawn(dir: PathBuf, lib: LibraryHandle, rescan_every: Duration) {
         loop {
             tokio::select! {
                 Some(()) = rx.recv() => {
-                    // Debounce: keep absorbing events until DEBOUNCE passes quietly.
-                    while let Ok(Some(())) = tokio::time::timeout(DEBOUNCE, rx.recv()).await {}
+                    settle(&mut rx, DEBOUNCE, DEBOUNCE_MAX).await;
                     rescan(&dir, &lib, "filesystem change").await;
                 }
                 _ = tick.tick() => rescan(&dir, &lib, "periodic").await,
@@ -88,5 +112,37 @@ pub async fn rescan(dir: &Path, lib: &LibraryHandle, why: &'static str) {
             lib.store(Arc::new(next));
         }
         Err(e) => tracing::error!("rescan task panicked: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::event::{CreateKind, ModifyKind};
+
+    #[test]
+    fn reading_is_not_a_change() {
+        use AccessKind::{Close, Open, Read};
+        for a in [Open(AccessMode::Any), Read, Close(AccessMode::Read)] {
+            assert!(!is_change(&EventKind::Access(a)), "{a:?}");
+        }
+        assert!(is_change(&EventKind::Access(Close(AccessMode::Write))));
+        assert!(is_change(&EventKind::Create(CreateKind::File)));
+        assert!(is_change(&EventKind::Modify(ModifyKind::Any)));
+    }
+
+    /// Events that never pause still let a rescan through.
+    #[tokio::test]
+    async fn settling_is_capped() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let busy = tokio::spawn(async move {
+            while tx.send(()).is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let ms = Duration::from_millis;
+        let done = tokio::time::timeout(ms(5000), settle(&mut rx, ms(1000), ms(100))).await;
+        assert!(done.is_ok(), "waited for a pause that never came");
+        busy.abort();
     }
 }

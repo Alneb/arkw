@@ -27,6 +27,20 @@
 - The search field on the results page keeps the query and the book searched;
   "Search all books" widens it.
 
+**Fixed after a review**
+- A search failed with "Something went wrong" when a result's article had a bare
+  `&` shortly before non-Latin text.
+- arkw re-read the library folder every 2 seconds for as long as it ran. While a
+  long download was writing to that folder, no other new or removed book showed.
+- Books whose file name holds `#`, `%`, `?` or the like open, and so do pages with
+  a `\` in their name.
+- The RSS search results escape article text, so a page about `<script>` can't put
+  a script into a feed reader.
+- Resuming a download after its archive was replaced sends the whole new file
+  instead of joining two versions. `If-None-Match` lists and weak tags give a 304.
+- Snippets no longer go missing on pages with a `<` in an inline script.
+- "Show all" keeps the gallery view.
+
 ## 1.1.0 — 2026-12-05
 
 Home-page refinements.

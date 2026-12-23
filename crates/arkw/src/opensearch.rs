@@ -55,11 +55,14 @@ pub async fn description() -> impl IntoResponse {
     )
 }
 
-/// Snippet as RSS `<description>` text: Xapian's match markers become `<b>`
-/// tags (as kiwix emits); the XML writer then escapes the whole thing, which
-/// is how RSS carries HTML in a description.
+/// Snippet as RSS `<description>` HTML: the text is escaped first, then
+/// Xapian's match markers become `<b>` tags (as kiwix emits). The XML writer
+/// escapes the result once more, and a feed reader undoes only that layer: an
+/// article *about* `<script>` must still be text after it.
 fn snippet_markup(s: &str) -> String {
-    s.replace(xapian_sys::MATCH_START, "<b>")
+    maud::html! { (s) }
+        .into_string()
+        .replace(xapian_sys::MATCH_START, "<b>")
         .replace(xapian_sys::MATCH_END, "</b>")
 }
 
@@ -151,4 +154,15 @@ pub fn results(r: &SearchResults) -> String {
     }
     x.close().close();
     x.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn snippet_text_is_not_markup() {
+        assert_eq!(
+            super::snippet_markup("use \u{1}<script>\u{2} & co"),
+            "use <b>&lt;script&gt;</b> &amp; co"
+        );
+    }
 }

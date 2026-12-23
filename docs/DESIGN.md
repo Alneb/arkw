@@ -243,7 +243,7 @@ Logging via `RUST_LOG` (default `info`). Run locally:
 
 | route | behaviour |
 |---|---|
-| `/` (`?category=&lang=`) | library: search box, category/language filters, books grouped by category |
+| `/` (`?category=&lang=&view=`) | library: search box, category/language filters, books grouped by category |
 | `/viewer/{book}[/{*path}]`, `/viewer#book/path` | arkw's bar above the book in a sandboxed frame (UI.md "Book viewer"); a browser's top-level load of a `/content/` HTML page 303s here |
 | `/raw/{book}/content/{*path}`, `/raw/{book}/meta/{name}` | stored bytes, no viewer/theme (kiwix parity); one metadata value |
 | `/catch/external?source=`, `/nojs` | kiwix parity: "not in the archive — open ↗"; → `/` |
@@ -255,7 +255,7 @@ Logging via `RUST_LOG` (default `info`). Run locally:
 | `/suggest?content={book}&term=&count=` | kiwix JSON shape: `[{value,label,kind:"path",path}…, {kind:"pattern",…}]` |
 | `/search?pattern=&books.name=&start=&pageLength=` (`content=` accepted) | full-text (Xapian) with highlighted snippets + title matches; see "Full-text `/search`" below. `pageLength` default 25, max 140 (kiwix's cap); `start` 0-based |
 | `/healthz` | `ok books=N` (deploy gate) |
-| `/_arkw/style.css`, `/_arkw/{viewer,forward,suggest}.js`, `/_arkw/favicon.svg`, `/_arkw/illustration/{book}` | arkw's own assets, namespaced to never collide with ZIM paths |
+| `/_arkw/style.css`, `/_arkw/{viewer,forward,suggest,home}.js`, `/_arkw/favicon.svg`, `/_arkw/illustration/{book}` | arkw's own assets, namespaced to never collide with ZIM paths |
 
 `{book}` = file stem (`wikipedia_en_all_maxi_2026-10`) **or** its date-less
 alias (`wikipedia_en_all_maxi` → newest dated file), mirroring kiwix-serve's
@@ -268,7 +268,9 @@ falls back to `<path>` = `<ns>/<rest>` (`A/Foo` → `C/Foo`, then `A/Foo`), then
 Caching: strong `ETag` = `"<archive-uuid-hex>-<url-index>"` (a ZIM's content
 never changes for a UUID); `If-None-Match` → 304; `Cache-Control: public,
 max-age=3600` (the URL may map to a newer archive after an update, so
-revalidate hourly — cheap because of the ETag). Single-range `Range` requests →
+revalidate hourly — cheap because of the ETag). `If-None-Match` accepts lists,
+`*` and weak tags; a `Range` whose `If-Range` names another version gets the
+full body. Single-range `Range` requests →
 206 (for video/audio in ZIMs); multi-range gets the full body (RFC-allowed).
 Book HTML is different: it carries the reader's theme, so its ETag adds the UI
 version and theme, and it is `no-cache` + `Vary: Cookie, Sec-Fetch-Dest`.
@@ -339,6 +341,9 @@ decompression) runs on `spawn_blocking`.
 - Triggers: inotify on the directory (debounced 2 s — a download emits a storm of
   events) **and** a periodic rescan (`--rescan-secs`) for filesystems where
   inotify is blind (network/bind mounts) or an event was missed.
+- Opening and reading files are not changes: a rescan opens the directory, and
+  counting that made arkw rescan every 2 s forever (up to 1.1.0). During a long
+  download the debounce gives up waiting after 30 s, so other changes show.
 - Rescans reuse an unchanged `Book` (same path + size + mtime) instead of
   re-mmaping it, so they are cheap.
 - What is ignored: hidden files (the fetcher downloads to

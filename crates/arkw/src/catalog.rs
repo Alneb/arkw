@@ -31,7 +31,7 @@ use axum::routing::get;
 use axum::Router;
 
 use crate::library::Book;
-use crate::routes::{AppError, AppResult, AppState};
+use crate::routes::{book_url, AppError, AppResult, AppState};
 use crate::select::{BookFilter, Params};
 use crate::xml::{self, Xml};
 
@@ -160,7 +160,7 @@ fn write_entry(x: &mut Xml, b: &Book, kind: EntryKind) {
         "link",
         &[
             ("type", "text/html"),
-            ("href", &format!("/content/{}", b.name)),
+            ("href", &book_url("content", &b.name)),
         ],
     )
     .open("author", &[])

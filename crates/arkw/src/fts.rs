@@ -295,12 +295,8 @@ pub fn html_to_text(html: &str) -> String {
     const SKIP: &[&str] = &["head", "script", "style", "noscript", "template"];
     let mut out = String::with_capacity(html.len() / 2);
     let mut rest = html;
-    // Name of the element whose content we are skipping, if any.
-    let mut skipping: Option<&str> = None;
     while let Some(lt) = rest.find('<') {
-        if skipping.is_none() {
-            push_text(&mut out, &rest[..lt]);
-        }
+        push_text(&mut out, &rest[..lt]);
         let tag_and_after = &rest[lt + 1..];
         // Comments may contain '>' — skip to "-->".
         if let Some(c) = tag_and_after.strip_prefix("!--") {
@@ -319,27 +315,28 @@ pub fn html_to_text(html: &str) -> String {
             .find(|c: char| c.is_whitespace() || c == '/')
             .unwrap_or(name_part.len());
         let name = name_part[..name_end].to_ascii_lowercase();
-        match skipping {
-            Some(s) if closing && name == s => skipping = None,
-            Some(_) => {}
-            None if !closing && !tag.ends_with('/') => {
-                if let Some(s) = SKIP.iter().find(|s| **s == name) {
-                    skipping = Some(s);
-                } else if is_block(&name) {
-                    push_space(&mut out);
-                }
-            }
-            None => {
-                if is_block(&name) {
-                    push_space(&mut out);
-                }
-            }
+        if !closing && !tag.ends_with('/') && SKIP.contains(&name.as_str()) {
+            // Straight to the end tag: a script is not markup, and a `<` in it
+            // (`if (a<b)`) would swallow everything up to some later `>`.
+            rest = find_end_tag(rest, &name).map_or("", |at| &rest[at..]);
+        } else if is_block(&name) {
+            push_space(&mut out);
         }
     }
-    if skipping.is_none() {
-        push_text(&mut out, rest);
-    }
+    push_text(&mut out, rest);
     out.trim().to_owned()
+}
+
+/// Byte offset of `</name` in `html`, in any letter case.
+fn find_end_tag(html: &str, name: &str) -> Option<usize> {
+    html.match_indices("</").map(|(at, _)| at).find(|at| {
+        let after = &html.as_bytes()[at + 2..];
+        after
+            .get(..name.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(name.as_bytes()))
+            // `</head` is not `</header`.
+            && !after.get(name.len()).is_some_and(u8::is_ascii_alphanumeric)
+    })
 }
 
 /// Block-level tags separate words (`<p>a</p><p>b</p>` is "a b", not "ab").
@@ -409,7 +406,8 @@ fn push_space(out: &mut String) {
 /// Decode the entity at the start of `s` (`&amp;`, `&#233;`, `&#xE9;`).
 /// Returns the character and the entity's byte length.
 fn decode_entity(s: &str) -> Option<(char, usize)> {
-    let end = s[..s.len().min(12)].find(';')?;
+    // Bytes, not `s[..12]`: that can cut a multi-byte character, and panics.
+    let end = s.bytes().take(12).position(|b| b == b';')?;
     let body = &s[1..end];
     let ch = if let Some(num) = body.strip_prefix('#') {
         let n = match num.strip_prefix(['x', 'X']) {
@@ -485,5 +483,13 @@ mod tests {
                     <b>bold</b>&nbsp;end</body></html>";
         // Unknown entities are left as-is (`&eacute;`), known ones decoded.
         assert_eq!(html_to_text(html), "Caf&eacute; & bébé two bold end");
+        // A bare `&` before multi-byte text (byte 12 is inside a character).
+        assert_eq!(html_to_text("Кирилл & абвгдеж"), "Кирилл & абвгдеж");
+        assert_eq!(html_to_text("&абвгдеж"), "&абвгдеж");
+        // `<` inside a script, and an upper-case end tag.
+        assert_eq!(
+            html_to_text("a<script>if(x<y){z()}</SCRIPT> b<style>p{}"),
+            "a b"
+        );
     }
 }

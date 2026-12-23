@@ -11,7 +11,7 @@ use maud::{html, Markup, PreEscaped, DOCTYPE};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 
 use crate::library::{Book, Library};
-use crate::routes::{content_url, HomeQuery, SearchResults};
+use crate::routes::{book_url, content_url, HomeQuery, SearchResults};
 use crate::theme::{self, RequestCtx, Theme};
 
 pub const STYLE_CSS: &str = include_str!("style.css");
@@ -186,9 +186,9 @@ pub fn viewer(book: &Book, src: &str) -> Markup {
                 nav.bookbar aria-label="arkw" {
                     a.brand href="/" title="Library" { "arkw" }
                     span.sep aria-hidden="true" { "/" }
-                    a.book-link href=(format!("/content/{}", book.name)) target="book" title=(title) {
+                    a.book-link href=(book_url("content", &book.name)) target="book" title=(title) {
                         @if book.meta.illustration.is_some() {
-                            img src=(format!("/_arkw/illustration/{}", book.name)) alt="" width="18" height="18";
+                            img src=(book_url("_arkw/illustration", &book.name)) alt="" width="18" height="18";
                         }
                         span { (title) }
                     }
@@ -388,7 +388,9 @@ pub fn home(lib: &Library, q: &HomeQuery) -> Markup {
         .filter(|b| lang.map_or(true, |l| b.languages().any(|x| x == l)))
         .collect();
 
-    let articles: u64 = lib.books().map(|b| b.meta.article_count).sum();
+    let articles: u64 = lib
+        .books()
+        .fold(0u64, |n, b| n.saturating_add(b.meta.article_count));
     let bytes: u64 = lib.books().map(|b| b.archive.file_len()).sum();
 
     page(
@@ -444,7 +446,7 @@ pub fn home(lib: &Library, q: &HomeQuery) -> Markup {
                     }
                 }
                 @if shown.is_empty() {
-                    p.empty { "No books match these filters. " a href="/" { "Show all" } }
+                    p.empty { "No books match these filters. " a href=(home_href(None, None, view)) { "Show all" } }
                 } @else if cat.is_some() || cat_counts.len() <= 1 {
                     ul.books.gallery[gallery] { @for b in &shown { li { (book_card(b)) } } }
                 } @else {
@@ -571,9 +573,9 @@ fn language_name(code: &str) -> String {
 /// One catalogue row: icon, title + description, and a line of facts.
 fn book_card(b: &Book) -> Markup {
     html! {
-        a.book href=(format!("/viewer/{}", b.name)) {
+        a.book href=(book_url("viewer", &b.name)) {
             @if b.meta.illustration.is_some() {
-                img.cover src=(format!("/_arkw/illustration/{}", b.name)) alt="" width="40" height="40" loading="lazy";
+                img.cover src=(book_url("_arkw/illustration", &b.name)) alt="" width="40" height="40" loading="lazy";
             } @else {
                 span.cover.noicon { (b.title().chars().next().unwrap_or('?')) }
             }
@@ -650,9 +652,9 @@ pub fn search(r: &SearchResults) -> Markup {
                             @for h in &r.hits {
                                 li.result {
                                     @if multi {
-                                        a.from href=(format!("/content/{}", h.book.name)) {
+                                        a.from href=(book_url("content", &h.book.name)) {
                                             @if h.book.meta.illustration.is_some() {
-                                                img src=(format!("/_arkw/illustration/{}", h.book.name)) alt="" width="16" height="16";
+                                                img src=(book_url("_arkw/illustration", &h.book.name)) alt="" width="16" height="16";
                                             }
                                             (h.book.title())
                                         }

@@ -274,6 +274,8 @@ const PATH_ESCAPE: &AsciiSet = &CONTROLS
     .add(b'<')
     .add(b'>')
     .add(b'?')
+    // Browsers read a bare `\` in a URL as `/`.
+    .add(b'\\')
     .add(b'`')
     .add(b'{')
     .add(b'}');
@@ -282,11 +284,17 @@ const PATH_ESCAPE: &AsciiSet = &CONTROLS
 /// what can never appear in a header (controls, space) is escaped.
 const QUERY_ESCAPE: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').add(b'`');
 
+/// `/{prefix}/{book}`. A book is named after its file, which can hold any
+/// character (`C# notes.zim`), so its name always goes through here.
+pub fn book_url(prefix: &str, book: &str) -> String {
+    format!("/{prefix}/{}", utf8_percent_encode(book, PATH_ESCAPE))
+}
+
 /// `/content/{book}/{path}` for a ZIM entry path, properly escaped.
 pub fn content_url(book: &str, path: &str) -> String {
     format!(
-        "/content/{}/{}",
-        utf8_percent_encode(book, PATH_ESCAPE),
+        "{}/{}",
+        book_url("content", book),
         utf8_percent_encode(path, PATH_ESCAPE)
     )
 }
@@ -353,7 +361,7 @@ async fn book_root(State(state): State<AppState>, Path(id): Path<String>) -> App
 /// `/content/{book}`'s redirect).
 async fn viewer(State(state): State<AppState>, Path(id): Path<String>) -> AppResult<Response> {
     let book = find_book(&state, &id)?;
-    let src = format!("/content/{}", book.name);
+    let src = book_url("content", &book.name);
     Ok(views::viewer(&book, &src).into_response())
 }
 
@@ -545,6 +553,7 @@ async fn serve_entry(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let if_none_match = headers.get(header::IF_NONE_MATCH).cloned();
+    let if_range = headers.get(header::IF_RANGE).cloned();
     let top_level = reader && wants_viewer(headers);
     let dest = if reader {
         Dest::of(headers)
@@ -589,14 +598,13 @@ async fn serve_entry(
                 .archive
                 .resolve(entry)
                 .map_err(|e| AppError::Internal(e.to_string()))?;
-            let to = content_url(&book.name, &target.path);
             let to = if reader {
-                to
+                content_url(&book.name, &target.path)
             } else {
                 format!(
-                    "/raw/{}/content{}",
-                    book.name,
-                    &to[format!("/content/{}", book.name).len()..]
+                    "{}/content/{}",
+                    book_url("raw", &book.name),
+                    utf8_percent_encode(&target.path, PATH_ESCAPE)
                 )
             };
             return Ok(Redirect::to(&to).into_response());
@@ -620,10 +628,14 @@ async fn serve_entry(
         let etag = etag(&book, &entry, is_html.then_some(ctx.theme));
         if if_none_match
             .as_ref()
-            .is_some_and(|v| v.as_bytes() == etag.as_bytes())
+            .is_some_and(|v| etag_listed(v, &etag))
         {
             return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
         }
+        // `If-Range`: the client holds part of an older version (the archive was
+        // updated mid-download). Joining the two would corrupt the file, so
+        // send all of the new one.
+        let range = range.filter(|_| if_range.map_or(true, |v| v.as_bytes() == etag.as_bytes()));
         let mime = content_type(raw_mime);
         if !is_html {
             // Large and stored uncompressed (media): stream it from the file.
@@ -665,6 +677,17 @@ async fn serve_entry(
         Ok(resp)
     })
     .await
+}
+
+/// Does an `If-None-Match` value cover `etag`? It may be a list, `*`, or carry
+/// the `W/` a compressing proxy adds; for a 304 all of those count as a match
+/// (RFC 9110 §13.1.2). arkw's tags contain no comma.
+fn etag_listed(header: &HeaderValue, etag: &str) -> bool {
+    header.to_str().is_ok_and(|v| {
+        v.split(',')
+            .map(str::trim)
+            .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == etag)
+    })
 }
 
 /// Strong ETag: archive UUID + entry index. A ZIM's content never changes for
@@ -1402,6 +1425,16 @@ mod tests {
         );
         // Non-ASCII is always escaped: Location headers must be ASCII.
         assert_eq!(content_url("b", "Été"), "/content/b/%C3%89t%C3%A9");
+        // A browser would turn a bare backslash into a slash.
+        assert_eq!(content_url("b", "AC\\DC"), "/content/b/AC%5CDC");
+        assert_eq!(book_url("viewer", "C# 100%"), "/viewer/C%23%20100%25");
+    }
+
+    #[test]
+    fn if_none_match_forms() {
+        let m = |v: &'static str| etag_listed(&HeaderValue::from_static(v), "\"a-1\"");
+        assert!(m("\"a-1\"") && m("W/\"a-1\"") && m("\"x\", \"a-1\"") && m("*"));
+        assert!(!m("\"a-10\"") && !m("") && !m("a-1"));
     }
 
     #[test]
@@ -1817,6 +1850,61 @@ mod http_tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(h[header::CONTENT_TYPE], "image/svg+xml");
         assert!(String::from_utf8_lossy(&body).starts_with("<svg"));
+    }
+
+    /// A file name is any string: every link to its book must survive that.
+    #[tokio::test]
+    async fn odd_book_names() {
+        let Some(app) = app_with("climate.zim", "C# 100% notes") else {
+            return;
+        };
+        const ENC: &str = "C%23%20100%25%20notes";
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        let home = text(get(&app, "/", None).await.2);
+        assert!(home.contains(&format!("href=\"/viewer/{ENC}\"")));
+        assert!(home.contains(&format!("src=\"/_arkw/illustration/{ENC}\"")));
+        let (st, _, body) = get(&app, &format!("/viewer/{ENC}"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(text(body).contains(&format!("src=\"/content/{ENC}\"")));
+        let feed = text(get(&app, "/catalog/v2/entries", None).await.2);
+        assert!(feed.contains(&format!("href=\"/content/{ENC}\"")));
+        // Its main page is reachable, as arkw shows it and as stored.
+        let (_, h, _) = get(&app, &format!("/content/{ENC}"), None).await;
+        let main = h[header::LOCATION].to_str().unwrap().to_owned();
+        assert!(main.starts_with(&format!("/content/{ENC}/")), "{main}");
+        assert_eq!(get(&app, &main, None).await.0, StatusCode::OK);
+        let raw = main
+            .replace("/content/", "/raw/")
+            .replacen(ENC, &format!("{ENC}/content"), 1);
+        assert_eq!(get(&app, &raw, None).await.0, StatusCode::OK);
+    }
+
+    /// Resuming a download of an archive that has since been replaced.
+    #[tokio::test]
+    async fn if_range() {
+        let Some(app) = app() else { return };
+        let uri = format!("/raw/{BOOK}/content/index.html");
+        let (_, h, full) = get(&app, &uri, None).await;
+        let etag = h[header::ETAG].to_str().unwrap().to_owned();
+        for (tag, want) in [
+            (etag.as_str(), StatusCode::PARTIAL_CONTENT),
+            ("\"older\"", StatusCode::OK),
+        ] {
+            let req = Request::get(&uri)
+                .header("range", "bytes=0-9")
+                .header("if-range", tag)
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), want, "{tag}");
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            let len = if want == StatusCode::OK {
+                full.len()
+            } else {
+                10
+            };
+            assert_eq!(body.len(), len, "{tag}");
+        }
     }
 
     /// The phone layout's markup: what the stylesheet folds, shows and hides.

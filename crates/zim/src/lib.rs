@@ -146,7 +146,7 @@ pub struct Archive {
     mmap: Mmap,
     header: Header,
     mime_list: Vec<String>,
-    /// Decompressed-cluster cache, keyed by cluster index. Small LRU-ish.
+    /// Decompressed-cluster cache, keyed by cluster index. Small, first in first out.
     cache: Mutex<ClusterCache>,
 }
 
@@ -177,7 +177,6 @@ impl Archive {
         self.header.checksum_pos.checked_add(16) == Some(self.mmap.len() as u64)
     }
 
-    /// Size of the archive file in bytes.
     /// Namespace holding the articles: `C` for new-scheme archives (format
     /// 6.1+), `A` for older ones. Use it wherever entries are *enumerated*
     /// (title search, random article); single lookups can just try both.
@@ -190,6 +189,7 @@ impl Archive {
         }
     }
 
+    /// Size of the archive file in bytes.
     pub fn file_len(&self) -> u64 {
         self.mmap.len() as u64
     }
@@ -639,7 +639,7 @@ fn u32le_checked(b: &[u8], at: usize) -> Result<u32> {
 }
 
 /// Tiny bounded cluster cache: decompressing a 1 MB cluster per blob would be
-/// ruinous, so keep the last few around. Eviction is crude (clear when full);
+/// ruinous, so keep the last few around. Eviction is crude (oldest first);
 /// serving is overwhelmingly reads of a working set that fits.
 struct ClusterCache {
     cap: usize,

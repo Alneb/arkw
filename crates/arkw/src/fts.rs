@@ -174,7 +174,7 @@ impl Fts {
 
     /// The best `max` matches of `query`. Reads the index only.
     pub fn search(&self, query: &str, mode: Mode, max: u32) -> Result<Page, xapian_sys::Error> {
-        let count = if mode == Mode::Typing {
+        let count = if matches!(mode, Mode::Typing | Mode::AllWords) {
             0
         } else {
             COUNT_EXACTLY
@@ -222,9 +222,19 @@ impl Fts {
         })
     }
 
-    /// Titles for a query still being typed.
-    pub fn typing(&self, query: &str, max: u32) -> Result<Page, xapian_sys::Error> {
-        self.search(query, Mode::Typing, max)
+    /// Titles with all the words of `query`. The last one may be `unfinished`:
+    /// that reads the lists of all words beginning like it, many on a large book.
+    pub fn titles(
+        &self,
+        query: &str,
+        unfinished: bool,
+        max: u32,
+    ) -> Result<Page, xapian_sys::Error> {
+        let mode = match unfinished {
+            true => Mode::Typing,
+            false => Mode::AllWords,
+        };
+        self.search(query, mode, max)
     }
 
     /// Highlighted excerpts of `entries` for `query`, each given to `ready` with

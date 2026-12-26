@@ -143,6 +143,7 @@ int arkw_db_stem_style(const arkw_db* db, const char* lang, char** err) {
 //
 // `mode`: 0 = query syntax, every word required; 1 = plain words, any of them;
 // 2 = plain words, all required, the last one possibly unfinished (typing).
+// 4 = as 2, but the last word is finished too.
 // 3 = only to mark the words in `arkw_mset_snippet`, not to find anything:
 // Xapian looks up a text word's stem as "Z" + stem there, whatever the index
 // holds, so with style 2 a query that finds pages marks only words that are

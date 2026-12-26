@@ -351,6 +351,7 @@ fn ask_book(book: &Arc<Book>, query: &str, mode: Mode, head: u32, want: u32) -> 
     if fts.is_some() && (mode == Mode::AnyWord || !excluded.is_empty()) {
         return part;
     }
+    let pool = (head as usize * 2).clamp(8, 40);
     let limit = if fts.is_some() {
         TITLES_INDEXED.min(head as usize)
     } else {
@@ -363,7 +364,7 @@ fn ask_book(book: &Arc<Book>, query: &str, mode: Mode, head: u32, want: u32) -> 
         .map(|(i, c)| (c.path.clone(), i))
         .collect();
     let fetched_all = !part.more;
-    for t in titles::find(book, &query_kept, limit, head as usize + 10) {
+    for t in titles::find(book, &query_kept, limit, titles::Term::Finished { pool }) {
         if rank::words(&t.matched).iter().any(|w| excluded.contains(w)) {
             continue;
         }

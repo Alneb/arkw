@@ -16,7 +16,7 @@ use crate::library::Book;
 use crate::rank::{closeness, words, ALL_WORDS};
 
 /// Titles looked at per spelling before ranking them, for suggestions.
-pub const POOL: usize = 40;
+const POOL: usize = 40;
 /// Archives above this are not scanned: 300,000 titles take ~10 MB and, from a
 /// disk that is not warmed up, seconds.
 const SCAN_MAX: u32 = 300_000;
@@ -62,10 +62,22 @@ pub fn is_page(a: &Archive, e: &Entry) -> bool {
         .is_some_and(|m| m == "text/html" || (m.starts_with("text/html;") && !m.contains("raw=")))
 }
 
-/// Pages whose title has all the words of `term` (the last one possibly
-/// unfinished), best first. Of each source, `pool` titles are looked at.
-pub fn find(book: &Book, term: &str, limit: usize, pool_size: usize) -> Vec<TitleHit> {
+/// How a term is looked for.
+#[derive(Clone, Copy)]
+pub enum Term {
+    /// Still being typed: the last word may be unfinished.
+    Unfinished,
+    /// Submitted. Only this many titles of each source are looked at.
+    Finished { pool: usize },
+}
+
+/// Pages whose title has all the words of `term`, best first.
+pub fn find(book: &Book, term: &str, limit: usize, kind: Term) -> Vec<TitleHit> {
     let query = words(term);
+    let (unfinished, pool_size) = match kind {
+        Term::Unfinished => (true, POOL),
+        Term::Finished { pool } => (false, pool),
+    };
     if term.trim().is_empty() {
         return Vec::new();
     }
@@ -95,7 +107,7 @@ pub fn find(book: &Book, term: &str, limit: usize, pool_size: usize) -> Vec<Titl
         }
     }
     if let Some(index) = book.title_index() {
-        if let Ok(page) = index.typing(term, pool_size as u32) {
+        if let Ok(page) = index.titles(term, unfinished, pool_size as u32) {
             for h in page.hits {
                 pool.push((score(&h.title), h.title, At::Path(h.path)));
             }

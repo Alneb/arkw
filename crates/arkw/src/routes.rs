@@ -975,10 +975,10 @@ async fn suggest(
     let book = find_book(&state, &id)?;
     let _slot = search_permit().await?;
     blocking(move || {
-        let mut found = titles::find(&book, &term, count, titles::POOL);
+        let mut found = titles::find(&book, &term, count, titles::Term::Unfinished);
         if found.is_empty() {
             if let Some(better) = search::correct_in(&book, &term) {
-                found = titles::find(&book, &better, count, titles::POOL);
+                found = titles::find(&book, &better, count, titles::Term::Unfinished);
             }
         }
         let mut out: Vec<Suggestion> = found

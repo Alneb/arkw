@@ -314,6 +314,8 @@ pub enum Mode {
     Typing = 2,
     /// Not for finding pages: a query to make [`MSet::snippet`]s with.
     Mark = 3,
+    /// Plain words, all required, all finished.
+    AllWords = 4,
 }
 
 /// How queries against one index are stemmed. The language travels inside

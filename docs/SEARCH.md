@@ -173,6 +173,8 @@ What helps is fewer reads, and several at once, so that the disk can sort them:
 - Few candidates: up to 100 of each book were looked up to rank them, two reads
   each. The page named is found by the title search anyway. Where paths are
   titles (wikis), the title isn't read from the index at all.
+- Only suggestions treat the last word as unfinished in the title index. For a
+  submitted search that read the lists of every word beginning like it.
 - Of several books, only the head of each list is asked for; the rest only if
   that doesn't fill the page.
 - `Archive::read_signposts`: every 4096th path and title in memory, read in the

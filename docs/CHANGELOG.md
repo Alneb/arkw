@@ -1,15 +1,19 @@
 # Changelog
 
-## 1.4.0 — unreleased
+## 1.4.0 — 2026-12-26
 
-- Faster searches in libraries on hard disks, without needing an SSD:
-  - result titles, pages and excerpts are read several at a time, so that the
-    disk can choose the shortest way;
-  - each of several books is asked for fewer results at first, and for more only
-    if the page isn't full;
-  - every 4096th name of a book's entry list is kept in memory, so that finding a
-    page moves the disk's arm two or three times instead of twenty;
-  - indexes are opened at the start, not by the first search.
+- Faster searches in libraries on hard disks, without needing an SSD. A word not
+  searched before, in 50 books on one disk: a full Wikipedia 1.6–4 s instead of
+  4–6 s; all books 3–7 s with nearly all answering, instead of 7.5 s with about
+  ten giving up; suggestions 0.6 s instead of 1.6–5 s.
+  - Fewer candidates are looked up in each book, and for more than 10 books only
+    the full-text index and the list of titles are searched.
+  - Reads are made several at a time, so that the disk can choose the shortest way.
+  - Every 4096th name of the entry list is kept in memory; the stretch between two
+    is read in one go. Before, each miss fetched up to 2 MB around it.
+  - Indexes are opened at the start, not by the first search.
+- Searching many books puts the page named first more often: slow books, which
+  are the large ones, no longer drop out.
 - `--index-dir`, new in 1.3.0, is gone again. Its folder can be deleted.
 - The list of books looks as it did in 1.2.0. Only the corrections of 1.3.0 stay:
   books with a dark mode of their own are left alone, and the lines.

@@ -169,8 +169,7 @@ them giving up; 12 s in the English Wikipedia alone.
 `--index-dir` keeps what a search reads on a faster disk (`indexes.rs`): the two
 Xapian indexes, and the end of the file with the entry list and pointer tables,
 which look-ups need. Only excerpts then come from the
-hard disk: `Archive::prefetch` asks for all of them at once, so that the disk
-sorts the reads. Without the option nothing changes.
+hard disk, eight articles at a time, so that the disk can sort the reads. Without the option nothing changes.
 
 ## Prior art
 

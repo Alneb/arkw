@@ -263,9 +263,11 @@ char* arkw_mset_value(const arkw_mset* m, uint32_t i, uint32_t slot, size_t* len
 char* arkw_mset_snippet(const arkw_mset* m, const char* text, size_t text_len, size_t max_len,
                         size_t* len, char** err) {
     return guarded<char*>(err, nullptr, [&] {
+        // Without SNIPPET_BACKGROUND_MODEL, the default: to prefer sentences with
+        // rare words, it looks up every word of the text in the index. That was
+        // thousands of reads per result, and nine tenths of the time.
         std::string s = m->mset.snippet(std::string(text, text_len), max_len, m->stem,
-                                         Xapian::MSet::SNIPPET_BACKGROUND_MODEL |
-                                             Xapian::MSet::SNIPPET_EXHAUSTIVE,
+                                         Xapian::MSet::SNIPPET_EXHAUSTIVE,
                                          "\x01", "\x02", "\xe2\x80\xa6");
         return dup_bytes(s, len);
     });

@@ -18,6 +18,7 @@
 use std::fs::File;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -31,6 +32,9 @@ use zim::Archive;
 const SNIPPET_TEXT_CAP: usize = 256 * 1024;
 /// Target snippet length in bytes (kiwix shows ~a paragraph).
 const SNIPPET_LEN: usize = 300;
+
+/// Articles read at the same time for one book's excerpts.
+const ARTICLES_AT_ONCE: usize = 8;
 
 /// An opened full-text index of one book.
 pub struct Fts {
@@ -206,22 +210,35 @@ impl Fts {
         until: Instant,
         mut ready: impl FnMut(usize, String),
     ) {
-        archive.prefetch(entries.iter().copied());
         let mut db = self.db();
-        // No results asked for (0): only the words matter here. Asking for one
-        // ran the whole search again, more than half the time of a page.
+        // No results asked for (0): only the words matter here.
         let Ok(mset) = db.query(&fold_accents(query), self.stemming, Mode::Mark, 0, 0, 0) else {
             return;
         };
-        for (i, e) in entries.iter().enumerate() {
-            if Instant::now() >= until {
-                return;
+        // Several articles at once: a hard disk is much faster when it can choose
+        // the order. Xapian then marks them here, one by one, as they come.
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|threads| {
+            let (tx, texts) = std::sync::mpsc::channel();
+            for _ in 0..ARTICLES_AT_ONCE.min(entries.len()) {
+                let (tx, next) = (tx.clone(), &next);
+                threads.spawn(move || {
+                    while Instant::now() < until {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(e) = entries.get(i) else { return };
+                        archive.prefetch(std::iter::once(*e));
+                        let _ = tx.send((i, article_text(archive, e)));
+                    }
+                });
             }
-            let marked = article_text(archive, e).and_then(|t| mset.snippet(&t, SNIPPET_LEN).ok());
-            if let Some(s) = marked.map(|s| tidy_snippet(&s)).filter(|s| !s.is_empty()) {
-                ready(i, s);
+            drop(tx);
+            for (i, text) in texts {
+                let marked = text.and_then(|t| mset.snippet(&t, SNIPPET_LEN).ok());
+                if let Some(s) = marked.map(|s| tidy_snippet(&s)).filter(|s| !s.is_empty()) {
+                    ready(i, s);
+                }
             }
-        }
+        });
     }
 
     /// Does any document have this word, in any form the stemmer equates?

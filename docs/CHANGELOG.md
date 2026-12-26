@@ -1,9 +1,14 @@
 # Changelog
 
+## 1.3.2 — 2026-12-26
+
+- Excerpts take almost no time besides reading the articles: Xapian looked up
+  every word of each article in the index, to prefer sentences with rare words.
+  The articles are read eight at a time.
+- With `--index-dir`, indexes are opened at the start, not by the first search.
+
 ## 1.3.1 — 2026-12-26
 
-- Results in half the time: to mark words in the excerpts, arkw ran the whole
-  search a second time.
 - When the disk is slow, titles and the excerpts that are ready are shown. They
   used to be lost if the last one was late.
 

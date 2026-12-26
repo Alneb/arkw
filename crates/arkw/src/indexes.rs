@@ -177,6 +177,12 @@ impl Copier {
     }
 
     fn run(&self, lib: &Library, copied: impl Fn()) {
+        // Open the copied indexes now, not during the first search: with fifty
+        // books that took seconds. Nothing happens for those already open.
+        for b in lib.books().filter(|b| b.local.is_some()) {
+            b.fts();
+            b.title_index();
+        }
         if let Err(e) = clean(&self.root, lib) {
             tracing::warn!(dir = %self.root.display(), "cannot tidy the index copies: {e}");
         }

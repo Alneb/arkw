@@ -41,6 +41,8 @@ pub const PAGE_START_MAX: u32 = 10_000;
 /// right page first; without one they are all there is.
 const TITLES_INDEXED: usize = 10;
 const TITLES_ONLY: usize = 50;
+/// With a smaller head, i.e. more than 10 books, title indexes aren't searched.
+const HEAD_WITH_TITLE_INDEX: u32 = 10;
 /// Relevance given to a page known by its title alone.
 const TITLE_PERCENT: u32 = 50;
 
@@ -352,6 +354,11 @@ fn ask_book(book: &Arc<Book>, query: &str, mode: Mode, head: u32, want: u32) -> 
         return part;
     }
     let pool = (head as usize * 2).clamp(8, 40);
+    let term = if fts.is_some() && head < HEAD_WITH_TITLE_INDEX {
+        titles::Term::ManyBooks { pool }
+    } else {
+        titles::Term::Finished { pool }
+    };
     let limit = if fts.is_some() {
         TITLES_INDEXED.min(head as usize)
     } else {
@@ -364,7 +371,7 @@ fn ask_book(book: &Arc<Book>, query: &str, mode: Mode, head: u32, want: u32) -> 
         .map(|(i, c)| (c.path.clone(), i))
         .collect();
     let fetched_all = !part.more;
-    for t in titles::find(book, &query_kept, limit, titles::Term::Finished { pool }) {
+    for t in titles::find(book, &query_kept, limit, term) {
         if rank::words(&t.matched).iter().any(|w| excluded.contains(w)) {
             continue;
         }

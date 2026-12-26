@@ -175,6 +175,8 @@ What helps is fewer reads, and several at once, so that the disk can sort them:
   titles (wikis), the title isn't read from the index at all.
 - Only suggestions treat the last word as unfinished in the title index. For a
   submitted search that read the lists of every word beginning like it.
+- With more than 10 books, title indexes are not searched: half of the reads, and
+  the ranking queries above have the same places without them.
 - Of several books, only the head of each list is asked for; the rest only if
   that doesn't fill the page.
 - `Archive::read_signposts`: every 4096th path and title in memory, read in the

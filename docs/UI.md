@@ -73,11 +73,11 @@ Firefox 120, Safari 17.5 — all 2024); older browsers are not a target.
 
 | token      | light     | dark      | use                         |
 |------------|-----------|-----------|-----------------------------|
-| `--bg`     | `#ffffff` | `#161616` | page                        |
-| `--fg`     | `#1b1b1b` | `#e6e6e6` | ink, section rules          |
+| `--bg`     | `#ffffff` | `#121212` | page                        |
+| `--fg`     | `#1b1b1b` | `#e6e6e6` | ink                         |
 | `--muted`  | `#6b6b6b` | `#9a9a9a` | secondary text              |
-| `--line`   | `#e2e2e2` | `#2c2c2c` | row hairlines               |
-| `--line-2` | `#c4c4c4` | `#444444` | input borders               |
+| `--line`   | `#e2e2e2` | `#2c2c2c` | rows, header, footer        |
+| `--line-2` | `#c4c4c4` | `#484848` | input borders, section rules |
 | `--hover`  | `#f5f5f5` | `#1f1f1f` | row hover                   |
 | `--accent` | `#1a55c4` | `#7ea6ff` | links, focus                |
 | `--visited`| `#5b3f9e` | `#b49cf0` | visited result titles       |
@@ -93,10 +93,13 @@ Books without an illustration get their initial on a plain grey tile.
 - The switch is three plain links → `/_arkw/theme?set=…&back=<this page>` →
   `Set-Cookie` + 303 back. `back` must be a local path (not `//`, `/\`, no
   control chars) so it can't be an open redirect. No JavaScript.
-- **Books:** dark mode inverts the book page (`filter: invert(.9)
-  hue-rotate(180deg)` on `html`) and counter-inverts media (`img`, `video`,
-  `canvas`, `iframe`, inline `url(…)` backgrounds). This style is the ONLY
-  thing injected into a book's HTML. Known artefact: dark translucent overlays
+- **Books:** dark mode inverts the book page (`filter: invert(.93)
+  hue-rotate(180deg)` on `html`: white becomes `--bg`) and counter-inverts media (`img`, `video`,
+  `canvas`, `iframe`, inline `url(…)` backgrounds). A page that
+  is dark by itself is left alone: `/_arkw/book.js` looks at its real background
+  and marks it. That style and script are the ONLY things injected into a book's
+  HTML. The frame inherits `color-scheme`, so a book with both modes follows
+  arkw's switch, not only the system. Known artefact: dark translucent overlays
   on images (caption bands) turn light. `auto` wraps it in
   `prefers-color-scheme:dark`.
 - Caching: book HTML ETags carry `BOOK_UI_VERSION` + the theme, responses say
@@ -107,7 +110,8 @@ Books without an illustration get their initial on a plain grey tile.
 - Spacing scale: 0.25 / 0.5 / 0.75 / 1 / 1.5 / 2 / 3 rem.
 - Radius: 0.4rem (small: inputs, icons), 0.75rem (cards). Nothing fully round
   except avatars/letter-badges.
-- Borders are 1px hairlines in `--line`; elevation is border + background, not
+- Lines are 1px, and either go from edge to edge (header, footer) or are exactly
+  as wide as the text. Borders are hairlines in `--line`; elevation is border + background, not
   shadows (shadows read as "app"; we want "page"). One optional soft shadow on
   hover for the book card, reduced-motion-safe.
 
@@ -119,8 +123,8 @@ Books without an illustration get their initial on a plain grey tile.
 
 - **Header (every page):** "arkw" wordmark → compact search field (every page
   but home, which has its own big one; on results it holds the query and the
-  book selection) → "Light Auto Dark" (right). A 1px ink
-  rule underneath. Not sticky, no blur.
+  book selection) → "Light Auto Dark" (right). A hairline
+  underneath, from edge to edge. Not sticky, no blur.
 - **Home** — the user's choice *"all of them, with search-first leading"*:
   1. **search**: a full-width search box with a plain "Search" button, and
      under it one muted line: books · articles (exact) · total size;
@@ -140,8 +144,8 @@ Books without an illustration get their initial on a plain grey tile.
     (larger icon, centred title, clamped description). The choice rides along
     with the category/language filters in every link.
 - **Book row:** 40px illustration (or initial on a grey tile) · title (link
-  blue) + description · facts stacked right-aligned (articles · language ·
-  date · size; wrap under the title on phones). Whole row is one link to
+  blue) + description · facts right-aligned in two lines (articles, language /
+  date, size; wrap under the title on phones). Whole row is one link to
   `/viewer/{book}`; hover = light grey row, underlined title.
 - **Search results:** query as the heading, "N results" or "Results a–b of N ·
   in <scope>" ("about" only where N is an estimate); one list with the best match
@@ -219,9 +223,6 @@ or code up to 800px wide. There the book's page scrolls sideways inside its fram
 as it does in any browser, while its text still wraps to the screen and arkw's bar
 stays put. The usual fix (`table{display:block;overflow-x:auto}`) breaks tables
 used for layout, which old books are full of, so it isn't worth a third exception.
-
-Known: a book with its own dark mode (fmhy) turns light when the phone itself is
-dark, because it darkens itself and arkw's filter then inverts it. Same on desktop.
 
 ## The homepage decision (resolved)
 

@@ -28,7 +28,8 @@ with "Polar bear".
 Code: `search.rs` (the steps), `rank.rs` (scores, pure functions), `titles.rs`
 (finding titles), `fts.rs` (the index).
 
-1. **Ask every book, in parallel** (16 at once). Each gives its best full-text
+1. **Ask every book, in parallel** (16 at once; of several editions of a book,
+   the largest: `select.rs`). Each gives its best full-text
    hits and its best title matches, from the indexes only. A book that has not
    answered after 6 s is named on the page and left out; one that fails is
    named with the reason. The others are shown either way.
@@ -43,9 +44,9 @@ Code: `search.rs` (the steps), `rank.rs` (scores, pure functions), `titles.rs`
    percent. The head's size never depends on the page asked for, or results
    would move between pages.
 3. **Show** the page asked for: titles as the book writes them, and excerpts
-   (at most 3 s; a result without an excerpt is still a result).
+   (at most 1.5 s; a result without an excerpt is still a result).
 
-**Nothing found?** Each word no book knows is replaced by the closest word in
+**Nothing found**, and every book answered? Each word no book knows is replaced by the closest word in
 the books' titles: one mistake allowed in 4–5 letters, two in longer words (a
 letter added, missing, wrong, or two swapped). The page says which spelling it
 used. If there is still nothing, pages with *some* of the words are shown, and
@@ -158,7 +159,18 @@ rows find parts of the files already read).
 | `zzqqxx` (nothing found), three books | 1 | 2 | 1 | 1 |
 
 Suggestions: 1–6 ms in most cases, 24 ms for a single letter in the cooking book.
-A Wikipedia of many gigabytes was not measured.
+
+### Large libraries on hard disks
+
+A search is thousands of small reads all over the index, ~10 ms each on a hard
+disk. Measured with full Wikipedias on one: 9.5 s for a word in all books, most of
+them giving up; 12 s in the English Wikipedia alone.
+
+`--index-dir` keeps what a search reads on a faster disk (`indexes.rs`): the two
+Xapian indexes, and the end of the file with the entry list and pointer tables,
+which look-ups need. Only excerpts then come from the
+hard disk: `Archive::prefetch` asks for all of them at once, so that the disk
+sorts the reads. Without the option nothing changes.
 
 ## Prior art
 

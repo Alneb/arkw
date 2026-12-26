@@ -17,6 +17,7 @@
 
 use std::fs::File;
 use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -91,19 +92,27 @@ impl std::fmt::Display for Unavailable {
 
 impl Fts {
     /// Open the embedded index of the articles' text.
-    pub fn open(archive: &Archive, path: &std::path::Path) -> Result<Fts, Unavailable> {
-        Self::open_index(archive, path, "fulltext/xapian")
+    /// `local`: a folder with copies of the indexes (`indexes.rs`).
+    pub fn open(archive: &Archive, path: &Path, local: Option<&Path>) -> Result<Fts, Unavailable> {
+        let copy = local.map(|d| d.join("fulltext"));
+        Self::open_index(archive, path, "fulltext/xapian", copy)
     }
 
     /// Open the embedded index of the titles alone (libzim's suggestions).
-    pub fn open_titles(archive: &Archive, path: &std::path::Path) -> Result<Fts, Unavailable> {
-        Self::open_index(archive, path, "title/xapian")
+    pub fn open_titles(
+        archive: &Archive,
+        path: &Path,
+        local: Option<&Path>,
+    ) -> Result<Fts, Unavailable> {
+        let copy = local.map(|d| d.join("title"));
+        Self::open_index(archive, path, "title/xapian", copy)
     }
 
     fn open_index(
         archive: &Archive,
-        path: &std::path::Path,
+        path: &Path,
         name: &str,
+        copy: Option<PathBuf>,
     ) -> Result<Fts, Unavailable> {
         let entry = archive
             .entry_by_path(b'X', name)
@@ -115,9 +124,19 @@ impl Fts {
             .direct_access(&entry)
             .map_err(|e| Unavailable::Open(e.to_string()))?
             .ok_or(Unavailable::Compressed)?;
-        let file = File::open(path).map_err(|e| Unavailable::Open(e.to_string()))?;
-        let db = Database::open_embedded(&file, at.offset)
-            .map_err(|e| Unavailable::Open(e.to_string()))?;
+        // The copy, if there is one of the right size; else in place.
+        let copy = copy
+            .and_then(|p| File::open(p).ok())
+            .filter(|f| f.metadata().is_ok_and(|m| m.len() == at.len));
+        let (file, offset) = match copy {
+            Some(f) => (f, 0),
+            None => (
+                File::open(path).map_err(|e| Unavailable::Open(e.to_string()))?,
+                at.offset,
+            ),
+        };
+        let db =
+            Database::open_embedded(&file, offset).map_err(|e| Unavailable::Open(e.to_string()))?;
 
         let err = |e: xapian_sys::Error| Unavailable::Open(e.to_string());
         let lang = stemmer_for(&db.metadata("language").map_err(err)?).unwrap_or("");
@@ -186,6 +205,7 @@ impl Fts {
         entries: &[&zim::Entry],
         until: Instant,
     ) -> Vec<Option<String>> {
+        archive.prefetch(entries.iter().copied());
         // Read before taking the lock: other searches of this book can go on.
         let texts: Vec<Option<String>> = entries
             .iter()

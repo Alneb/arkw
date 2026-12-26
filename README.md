@@ -96,6 +96,7 @@ Every option is a flag or an environment variable:
 |---|---|---|---|
 | `--zim-dir` | `ARKW_ZIM_DIR` | required (`/zims` in Docker) | directory containing the `.zim` files |
 | `--listen` | `ARKW_LISTEN` | `127.0.0.1:8080` (`0.0.0.0:8080` in Docker) | address to listen on |
+| `--index-dir` | `ARKW_INDEX_DIR` | none | folder on an SSD for copies of the search indexes (about a sixth of the library). For libraries on hard disks, where a search is slow otherwise |
 | `--rescan-secs` | `ARKW_RESCAN_SECS` | `60` | full rescan interval, a fallback for filesystems where change notifications are unreliable (NFS) |
 
 Logging is controlled by `RUST_LOG` (e.g. `RUST_LOG=debug`). In Docker, the

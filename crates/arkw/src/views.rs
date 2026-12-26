@@ -48,20 +48,47 @@ mod icon {
 
 /// Bumped whenever what is injected into a book page changes, so the salted
 /// ETag (see `routes::etag`) invalidates pages cached with an older version.
-pub const BOOK_UI_VERSION: u32 = 5;
+pub const BOOK_UI_VERSION: u32 = 6;
 
 /// Dark mode for a book's own page. Books are arbitrary HTML with their own
 /// hard-coded colours, so instead of restyling them the whole page is
 /// inverted (hue-rotated back so colours keep their hue) and media is
 /// inverted again so photos look right. "Media" includes inline-style
 /// `url(…)` backgrounds (image tiles), but not CSS gradients, which are
-/// decoration and should darken with the page. `invert(.9)` lands on a soft
-/// near-black rather than pure black and dims media slightly. A filter on the
+/// decoration and should darken with the page. `invert(.93)` turns white into
+/// exactly arkw's own dark background and dims media slightly. A filter on the
 /// root element does not break the book's own `position:fixed` elements
 /// (spec: the root is exempt from becoming their containing block).
+///
+/// Not for a page that is dark by itself, as Wikipedia's are when the system is:
+/// inverted, those came out light grey. `BOOK_JS` marks them.
 const BOOK_DARK_CSS: &str = "\
-html{filter:invert(.9) hue-rotate(180deg)!important;background:#fff;}\
-img,video,canvas,iframe,embed,object,svg image,[style*=\"url(\"]{filter:invert(1) hue-rotate(180deg)!important;}";
+html:not([data-arkw-dark]){filter:invert(.93) hue-rotate(180deg)!important;background:#fff;}\
+html:not([data-arkw-dark]) :is(img,video,canvas,iframe,embed,object,svg image,[style*=\"url(\"]){filter:invert(1) hue-rotate(180deg)!important;}";
+
+/// Marks a book page that is dark by itself (`data-arkw-dark` on `<html>`), so
+/// that dark mode leaves it alone. Served as `/_arkw/book.js`.
+///
+/// Only the browser can tell: it depends on the book's stylesheets and scripts,
+/// and on the system's own setting. So it looks at the result, with arkw's style
+/// switched off: the page's background, or the text colour if it sets none.
+/// It runs before the page is first shown, and again when the system or the book
+/// itself (fmhy has a switch) changes between light and dark.
+pub const BOOK_JS: &str = r#"(()=>{const r=document.documentElement;
+const light=c=>{const m=/^rgba?\(([^)]+)\)/.exec(c);if(!m)return null;
+ const [R,G,B,a=1]=m[1].split(/[\s,\/]+/).map(Number);
+ return a<.5?null:(.2126*R+.7152*G+.0722*B)/255;};
+const look=()=>{const own=document.getElementById('__arkw_theme');if(own)own.disabled=true;
+ const css=[document.body,r].filter(Boolean).map(e=>getComputedStyle(e));
+ const back=css.map(s=>light(s.backgroundColor)).find(l=>l!==null);
+ const dark=back!==undefined?back<.4:light(css[0].color)>.6;
+ if(own)own.disabled=false;
+ r.toggleAttribute('data-arkw-dark',dark);};
+look();addEventListener('load',look);
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',look);
+const o=new MutationObserver(look),w={attributes:true,attributeFilter:['class','style','data-theme']};
+o.observe(r,w);if(document.body)o.observe(document.body,w);
+})();"#;
 
 /// The style injected into a book page for the reader's theme, or `None`
 /// (light: the book is served exactly as stored).
@@ -83,7 +110,9 @@ pub fn inject_book_theme(body: Vec<u8>, theme: Theme) -> Vec<u8> {
     let Some(css) = book_theme_style(theme) else {
         return body;
     };
-    let snippet = format!("<style id=\"__arkw_theme\">{css}</style>");
+    // The script first: it must see the page without the style.
+    let snippet =
+        format!("<script src=\"/_arkw/book.js\"></script><style id=\"__arkw_theme\">{css}</style>");
     insert_before_body(body, snippet.as_bytes())
 }
 
@@ -152,7 +181,7 @@ f.addEventListener('load',shut);addEventListener('blur',shut);})();";
 /// Page background, light | dark: `--bg` in style.css. A phone paints its own
 /// toolbar in `theme-color`, so the two must match (`theme_color_matches_css`).
 const BG_LIGHT: &str = "#ffffff";
-const BG_DARK: &str = "#161616";
+const BG_DARK: &str = "#121212";
 
 /// What every arkw page has in its `<head>`. No `viewport-fit=cover`: without
 /// it the browser itself keeps the page clear of notches and rounded corners.
@@ -581,7 +610,7 @@ fn book_card(b: &Book) -> Markup {
                 span.cover.noicon { (b.title().chars().next().unwrap_or('?')) }
             }
             span.info {
-                strong { (b.title()) }
+                strong { (b.title()) @if let Some(e) = edition(b) { small { (e) } } }
                 @if let Some(d) = &b.meta.description { span.desc { (d) } }
             }
             span.facts {
@@ -591,6 +620,16 @@ fn book_card(b: &Book) -> Markup {
                 span { (human_size(b.archive.file_len())) }
             }
         }
+    }
+}
+
+/// What sets this edition apart from others of the same book, which have the
+/// same title: kiwix's `M/Flavour`, in words.
+fn edition(b: &Book) -> Option<&'static str> {
+    match b.meta.flavour.as_deref()? {
+        "nopic" => Some("without pictures"),
+        "mini" => Some("introductions only"),
+        _ => None, // `maxi`: everything
     }
 }
 

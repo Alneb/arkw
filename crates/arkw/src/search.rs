@@ -26,7 +26,7 @@ use crate::{rank, titles};
 /// How long the books have to answer, all together.
 const ASK_TIME: Duration = Duration::from_secs(6);
 /// How long excerpts may take; results without one are still results.
-const SHOW_TIME: Duration = Duration::from_secs(3);
+const SHOW_TIME: Duration = Duration::from_millis(1500);
 /// Books asked at once. More than the CPUs: a cold archive waits for the disk.
 const BOOKS_AT_ONCE: usize = 16;
 
@@ -137,7 +137,10 @@ pub async fn run(mut res: SearchResults, books: Vec<Arc<Book>>) -> SearchResults
     let mut query = res.pattern.clone();
     let mut mode = Mode::Syntax;
     let mut parts = ask(&mut res, &books, &query, mode).await;
-    if empty(&parts) {
+    // With books missing from the answer, "no such word" isn't known, and asking
+    // the same slow books again would double the wait.
+    let all_answered = res.slow.is_empty();
+    if empty(&parts) && all_answered {
         if let Some(better) = correct(&books, &query).await {
             parts = ask(&mut res, &books, &better, mode).await;
             if !empty(&parts) {
@@ -146,7 +149,7 @@ pub async fn run(mut res: SearchResults, books: Vec<Arc<Book>>) -> SearchResults
             }
         }
     }
-    if empty(&parts) && plain_words(&query) {
+    if empty(&parts) && all_answered && plain_words(&query) {
         mode = Mode::AnyWord;
         parts = ask(&mut res, &books, &query, mode).await;
         res.any_word = !empty(&parts);
@@ -600,7 +603,7 @@ mod tests {
     #[tokio::test]
     async fn one_bad_book_does_not_spoil_the_rest() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
-        let lib = crate::library::scan(&dir, &Default::default());
+        let lib = crate::library::scan(&dir, None, &Default::default());
         let Some(book) = lib.get("climate") else {
             eprintln!("skipping: climate.zim absent");
             return;

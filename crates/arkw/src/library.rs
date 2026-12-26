@@ -19,6 +19,7 @@ use arc_swap::ArcSwap;
 use zim::Archive;
 
 use crate::fts::{Fts, Unavailable};
+use crate::indexes;
 use crate::titles::TitleScan;
 
 /// Shared, atomically swappable pointer to the current library snapshot.
@@ -62,6 +63,8 @@ pub struct Book {
     pub name: String,
     pub path: PathBuf,
     pub archive: Archive,
+    /// Folder with copies of this archive's indexes (`indexes.rs`), if made.
+    pub local: Option<PathBuf>,
     pub meta: BookMeta,
     /// The archive UUID, hyphenated lowercase hex: the book's id in the OPDS
     /// catalog and in `/search?books.id=`.
@@ -82,10 +85,23 @@ pub struct Book {
 }
 
 impl Book {
-    fn open(name: String, path: PathBuf, fingerprint: Fingerprint) -> Result<Book, OpenError> {
-        let archive = Archive::open(&path).map_err(OpenError::Zim)?;
+    fn open(
+        name: String,
+        path: PathBuf,
+        fingerprint: Fingerprint,
+        index_dir: Option<&Path>,
+    ) -> Result<Book, OpenError> {
+        let mut archive = Archive::open(&path).map_err(OpenError::Zim)?;
         if !archive.looks_complete() {
             return Err(OpenError::Incomplete);
+        }
+        let local = index_dir.and_then(|root| indexes::existing(root, &archive));
+        if let Some(tail) = local.as_ref().map(|d| d.join("tail")) {
+            if tail.exists() {
+                if let Err(e) = archive.use_tail(&tail) {
+                    tracing::warn!(book = %name, "copy of the entry list not used: {e}");
+                }
+            }
         }
         let meta = BookMeta {
             title: archive
@@ -123,6 +139,7 @@ impl Book {
             uuid,
             path,
             archive,
+            local,
             meta,
             front: OnceLock::new(),
             fts: OnceLock::new(),
@@ -171,14 +188,24 @@ impl Book {
     /// opened (logged once). Callers fall back to title search.
     pub fn fts(&self) -> Option<&Fts> {
         self.fts
-            .get_or_init(|| self.opened(Fts::open(&self.archive, &self.path), "full-text"))
+            .get_or_init(|| {
+                self.opened(
+                    Fts::open(&self.archive, &self.path, self.local.as_deref()),
+                    "full-text",
+                )
+            })
             .as_ref()
     }
 
     /// The index of the book's titles, if it has one.
     pub fn title_index(&self) -> Option<&Fts> {
         self.title_index
-            .get_or_init(|| self.opened(Fts::open_titles(&self.archive, &self.path), "title"))
+            .get_or_init(|| {
+                self.opened(
+                    Fts::open_titles(&self.archive, &self.path, self.local.as_deref()),
+                    "title",
+                )
+            })
             .as_ref()
     }
 
@@ -245,7 +272,7 @@ fn parse_counter(s: &str) -> Counts {
 }
 
 /// 16 raw bytes → `8-4-4-4-12` lowercase hex, the form kiwix uses.
-fn format_uuid(b: [u8; 16]) -> String {
+pub fn format_uuid(b: [u8; 16]) -> String {
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!(
         "{}-{}-{}-{}-{}",
@@ -400,7 +427,10 @@ fn is_ym(b: &[u8]) -> bool {
 /// logged and skipped so one bad file cannot take the library down. If the
 /// directory itself can't be read (a disk or network hiccup), `prev` stays; one
 /// that reads fine and is empty gives an empty library.
-pub fn scan(dir: &Path, prev: &Library) -> Library {
+///
+/// `index_dir`: where copies of the indexes may be. A book whose copies have
+/// been made since `prev` is opened again, to use them.
+pub fn scan(dir: &Path, index_dir: Option<&Path>, prev: &Library) -> Library {
     let mut books = BTreeMap::new();
     // Collected first: an error half way through is a partial list, not a short one.
     let listed = std::fs::read_dir(dir).and_then(|rd| rd.collect::<Result<Vec<_>, _>>());
@@ -444,12 +474,13 @@ pub fn scan(dir: &Path, prev: &Library) -> Library {
             mtime: md.modified().ok(),
         };
         if let Some(old) = prev.books.get(&name) {
-            if old.fingerprint == fp && old.path == path {
+            let copied = || index_dir.is_some_and(|r| indexes::existing(r, &old.archive).is_some());
+            if old.fingerprint == fp && old.path == path && (old.local.is_some() || !copied()) {
                 books.insert(name, old.clone());
                 continue;
             }
         }
-        match Book::open(name.clone(), path.clone(), fp) {
+        match Book::open(name.clone(), path.clone(), fp, index_dir) {
             Ok(book) => {
                 tracing::info!(book = %name, entries = book.archive.entry_count(), "opened");
                 books.insert(name, Arc::new(book));
@@ -548,12 +579,12 @@ mod tests {
         if std::fs::hard_link(&fixture, &zim).is_err() {
             std::fs::copy(&fixture, &zim).unwrap();
         }
-        let first = scan(&dir, &Library::default());
+        let first = scan(&dir, None, &Library::default());
         assert_eq!(first.len(), 1);
-        let kept = scan(&dir.join("not-there"), &first);
+        let kept = scan(&dir.join("not-there"), None, &first);
         assert!(kept.get("w_en").is_some(), "books and aliases stay");
         std::fs::remove_file(&zim).unwrap();
-        assert_eq!(scan(&dir, &kept).len(), 0, "really empty");
+        assert_eq!(scan(&dir, None, &kept).len(), 0, "really empty");
         std::fs::remove_dir(&dir).unwrap();
     }
 

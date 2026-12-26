@@ -14,6 +14,7 @@
 //! | `name=`                         | `books.filter.name=`          | `M/Name` equals              |
 //! | `maxsize=`                      | `books.filter.maxsize=`       | file size ≤ bytes            |
 
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -198,12 +199,32 @@ pub struct Selection {
     pub params: Vec<(String, String)>,
 }
 
+/// Every book, but only one edition of each: the same Wikipedia with and without
+/// pictures has the same `M/Name` and another `M/Flavour`. Searching both takes
+/// twice as long to list every page twice. The larger one has everything that
+/// the other has.
+fn one_edition_each(lib: &Library) -> Vec<Arc<Book>> {
+    let key = |b: &Book| b.meta.flavour.as_ref().and(b.meta.name.clone());
+    let mut largest: HashMap<String, (u64, &str)> = HashMap::new();
+    for b in lib.books() {
+        if let Some(k) = key(b) {
+            let this = (b.archive.file_len(), b.name.as_str());
+            let best = largest.entry(k).or_insert(this);
+            *best = this.max(*best);
+        }
+    }
+    lib.books()
+        .filter(|b| key(b).map_or(true, |k| largest[&k].1 == b.name))
+        .cloned()
+        .collect()
+}
+
 /// Keys that make up a `/search` book selection.
 const SEARCH_SELECT_KEYS: &[&str] = &["books.id", "books.name", "content", "books.filter."];
 
 /// Pick the books for `/search`: explicit `books.id` / `books.name` /
 /// `content` (any number, unknown ones are a 404, like kiwix), else the
-/// `books.filter.*` filter, else everything.
+/// `books.filter.*` filter, else everything (one edition of each book).
 pub fn for_search(lib: &Library, p: &Params) -> Result<Selection, AppError> {
     let params: Vec<(String, String)> = p
         .with_prefix(SEARCH_SELECT_KEYS)
@@ -242,7 +263,7 @@ pub fn for_search(lib: &Library, p: &Params) -> Result<Selection, AppError> {
     let filter = BookFilter::from_params(p, "books.filter.")?;
     if filter.is_empty() {
         return Ok(Selection {
-            books: lib.books().cloned().collect(),
+            books: one_edition_each(lib),
             label: None,
             params,
         });

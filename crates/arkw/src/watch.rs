@@ -22,6 +22,7 @@ use notify::event::{AccessKind, AccessMode, EventKind};
 use notify::{RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 
+use crate::indexes::Copier;
 use crate::library::{self, LibraryHandle};
 
 /// Quiet period after the last filesystem event before rescanning.
@@ -51,8 +52,17 @@ async fn settle(rx: &mut mpsc::UnboundedReceiver<()>, quiet: Duration, max: Dura
 
 /// Spawn the watcher task. Returns immediately; the task runs for the life of
 /// the process. The `notify` watcher is moved into the task to keep it alive.
-pub fn spawn(dir: PathBuf, lib: LibraryHandle, rescan_every: Duration) {
+///
+/// With a `copier`, each rescan also starts it, and each book it finishes causes
+/// a rescan, which begins to use the copies.
+pub fn spawn(
+    dir: PathBuf,
+    lib: LibraryHandle,
+    rescan_every: Duration,
+    copier: Option<Arc<Copier>>,
+) {
     let (tx, mut rx) = mpsc::unbounded_channel::<()>();
+    let nudge = tx.clone();
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         match res {
             // Any change is just a nudge; scan decides what it was.
@@ -85,12 +95,19 @@ pub fn spawn(dir: PathBuf, lib: LibraryHandle, rescan_every: Duration) {
         let mut tick = tokio::time::interval(rescan_every);
         tick.tick().await; // the first tick fires immediately; startup already scanned
         loop {
+            if let Some(c) = &copier {
+                let nudge = nudge.clone();
+                c.start(lib.load_full(), move || {
+                    let _ = nudge.send(());
+                });
+            }
+            let index_dir = copier.as_ref().map(|c| c.root());
             tokio::select! {
                 Some(()) = rx.recv() => {
                     settle(&mut rx, DEBOUNCE, DEBOUNCE_MAX).await;
-                    rescan(&dir, &lib, "filesystem change").await;
+                    rescan(&dir, index_dir, &lib, "filesystem change").await;
                 }
-                _ = tick.tick() => rescan(&dir, &lib, "periodic").await,
+                _ = tick.tick() => rescan(&dir, index_dir, &lib, "periodic").await,
             }
         }
     });
@@ -98,10 +115,11 @@ pub fn spawn(dir: PathBuf, lib: LibraryHandle, rescan_every: Duration) {
 
 /// Build a new snapshot off the async runtime (opening archives touches disk)
 /// and swap it in. Logs only when the book set actually changed.
-pub async fn rescan(dir: &Path, lib: &LibraryHandle, why: &'static str) {
-    let dir = dir.to_path_buf();
+pub async fn rescan(dir: &Path, index_dir: Option<&Path>, lib: &LibraryHandle, why: &'static str) {
+    let (dir, index_dir) = (dir.to_path_buf(), index_dir.map(Path::to_path_buf));
     let prev = lib.load_full();
-    let res = tokio::task::spawn_blocking(move || library::scan(&dir, &prev)).await;
+    let res =
+        tokio::task::spawn_blocking(move || library::scan(&dir, index_dir.as_deref(), &prev)).await;
     match res {
         Ok(next) => {
             let before: Vec<String> = lib.load().books().map(|b| b.name.clone()).collect();

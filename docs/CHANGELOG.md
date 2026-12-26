@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.0 — 2026-12-26
+
+**Fast search in libraries on hard disks**
+- New option `--index-dir` (`ARKW_INDEX_DIR`): arkw keeps copies of the search
+  indexes in that folder, meant for an SSD, while the books stay where they are.
+  Copies are made in the background, used as soon as they are ready, and deleted
+  with their book. 20 GB always stay free.
+- "Search all books" asks one edition of each book, the largest: the same
+  Wikipedia with and without pictures gave every page twice, in twice the time.
+- Excerpts are read from the disk in one sweep, and never hold up the results
+  for more than 1.5 s.
+- When books don't answer in time, arkw says so at once. It used to ask the same
+  books again with another spelling, which doubled the wait.
+
+**Look**
+- **Books with a dark mode of their own stay dark.** arkw inverted them back to
+  light grey: Wikipedia, whenever the system was dark. A book arkw darkens
+  itself now has exactly the same background as arkw.
+- Lines: the one under the header goes from edge to edge instead of ending a bit
+  outside the text; all are thin and grey; gallery tiles no longer touch the line
+  above them; the search box has one border when focused, not two.
+- Book rows are half as high (facts in two lines), and an edition without
+  pictures says so.
+
 ## 1.2.0 — 2026-12-23
 
 **Search** (docs/SEARCH.md has the queries and the before/after)

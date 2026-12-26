@@ -72,6 +72,7 @@ pub fn router(state: AppState) -> Router {
         .merge(catalog::router())
         .route("/_arkw/style.css", get(style_css))
         .route("/_arkw/viewer.js", get(|| async { js(views::VIEWER_JS) }))
+        .route("/_arkw/book.js", get(|| async { js(views::BOOK_JS) }))
         .route("/_arkw/home.js", get(|| async { js(views::HOME_JS) }))
         .route("/_arkw/forward.js", get(|| async { js(views::FORWARD_JS) }))
         .route("/_arkw/suggest.js", get(|| async { js(views::SUGGEST_JS) }))
@@ -1282,7 +1283,7 @@ mod http_tests {
                 std::fs::copy(&src, &dst).unwrap();
             }
         }
-        let lib = library::scan(&dir, &Library::default());
+        let lib = library::scan(&dir, None, &Library::default());
         assert_eq!(lib.len(), books.len());
         Some(router(AppState {
             lib: Arc::new(ArcSwap::from_pointee(lib)),
@@ -1318,7 +1319,7 @@ mod http_tests {
             std::fs::copy(&fixture, &dst).unwrap();
         }
         std::fs::write(dir.join(".partial.zim.part"), b"junk").unwrap();
-        let lib = library::scan(&dir, &Library::default());
+        let lib = library::scan(&dir, None, &Library::default());
         assert_eq!(lib.len(), 1, "only the finished .zim is served");
         Some(router(AppState {
             lib: Arc::new(ArcSwap::from_pointee(lib)),
@@ -1518,7 +1519,12 @@ mod http_tests {
         )
         .await;
         let dark = String::from_utf8_lossy(&dark);
-        assert!(dark.contains("filter:invert(.9)") && !dark.contains("prefers-color-scheme:dark"));
+        // The script that spares books with a dark mode of their own, and it runs
+        // before the style it would otherwise see.
+        let at = |what: &str| dark.find(what).expect(what);
+        assert!(at("src=\"/_arkw/book.js\"") < at("id=\"__arkw_theme\""));
+        assert_eq!(get(&app, "/_arkw/book.js", None).await.0, StatusCode::OK);
+        assert!(dark.contains("filter:invert(.93)") && !dark.contains("prefers-color-scheme:dark"));
         assert_ne!(hd[header::ETAG], h[header::ETAG]);
         let (_, _, light) = get(
             &app,
@@ -1725,7 +1731,7 @@ mod http_tests {
         // The toolbar colour follows a forced theme, in the viewer too.
         for uri in ["/".to_string(), format!("/viewer/{BOOK}")] {
             let html = page(uri, Some(("cookie", "arkw_theme=dark"))).await;
-            assert!(html.contains("<meta name=\"theme-color\" content=\"#161616\">"));
+            assert!(html.contains("<meta name=\"theme-color\" content=\"#121212\">"));
         }
 
         // Home takes focus by script, on computers only: `autofocus` raises

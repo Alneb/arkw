@@ -141,9 +141,17 @@ pub struct DirectAccess {
     pub len: u64,
 }
 
+/// The end of an archive, from another file (see [`Archive::use_tail`]).
+struct Tail {
+    map: Mmap,
+    /// Where in the archive it begins.
+    start: usize,
+}
+
 /// A memory-mapped ZIM archive, ready for random access.
 pub struct Archive {
     mmap: Mmap,
+    tail: Option<Tail>,
     header: Header,
     mime_list: Vec<String>,
     /// Decompressed-cluster cache, keyed by cluster index. Small, first in first out.
@@ -162,10 +170,79 @@ impl Archive {
         let mime_list = parse_mime_list(&mmap, header.mime_list_pos as usize)?;
         Ok(Archive {
             mmap,
+            tail: None,
             header,
             mime_list,
             cache: Mutex::new(ClusterCache::new(64)),
         })
+    }
+
+    /// The last part of the file, with the entry list and all pointer tables:
+    /// everything a lookup reads, and no content. `None` for an archive that is
+    /// laid out differently (the order is not part of the format).
+    pub fn tail(&self) -> Option<DirectAccess> {
+        let h = &self.header;
+        let first_entry = self.read_u64(h.url_ptr_pos as usize).ok()?;
+        let start = first_entry
+            .min(h.url_ptr_pos)
+            .min(h.title_ptr_pos)
+            .min(h.cluster_ptr_pos);
+        let last_cluster = self.cluster_offset(h.cluster_count.checked_sub(1)?).ok()?;
+        let len = self.file_len().checked_sub(start)?;
+        (last_cluster as u64 <= start).then_some(DirectAccess { offset: start, len })
+    }
+
+    /// Read the [`tail`](Self::tail) from `path`, a copy of it on a faster disk.
+    pub fn use_tail(&mut self, path: impl AsRef<Path>) -> Result<()> {
+        let at = self
+            .tail()
+            .ok_or(Error::Malformed("no separate entry list"))?;
+        // SAFETY: as in `open`: a file that nobody changes once it is in place.
+        let map = unsafe { Mmap::map(&File::open(path)?)? };
+        if map.len() as u64 != at.len {
+            return Err(Error::Malformed("copy of the entry list has another size"));
+        }
+        self.tail = Some(Tail {
+            map,
+            start: at.offset as usize,
+        });
+        Ok(())
+    }
+
+    /// Where to read the archive's byte `at`: a file, and the place in it.
+    /// Everything after `at` is there too.
+    fn source(&self, at: usize) -> (&[u8], usize) {
+        match &self.tail {
+            Some(t) if at >= t.start => (&t.map, at - t.start),
+            _ => (&self.mmap, at),
+        }
+    }
+
+    /// Tell the system that these entries' content is about to be read, so that
+    /// a hard disk fetches all of it in one sweep instead of one by one.
+    pub fn prefetch<'a>(&self, entries: impl Iterator<Item = &'a Entry>) {
+        /// More than any compressed cluster; media can be stored in huge ones.
+        const MOST: usize = 4 * 1024 * 1024;
+        let mut clusters: Vec<u32> = entries
+            .filter_map(|e| match e.kind {
+                EntryKind::Content { cluster, .. } => Some(cluster),
+                EntryKind::Redirect { .. } => None,
+            })
+            .collect();
+        clusters.sort_unstable();
+        clusters.dedup();
+        for c in clusters {
+            let (Ok(start), Ok(end)) = (self.cluster_offset(c), self.next_cluster_start(c)) else {
+                continue;
+            };
+            let end = end.min(self.mmap.len());
+            if let Some(len) = end.checked_sub(start).filter(|n| *n > 0) {
+                // Only a hint: without it the pages are read when needed.
+                let _ = self
+                    .mmap
+                    .advise_range(memmap2::Advice::WillNeed, start, len.min(MOST));
+            }
+        }
     }
 
     /// Cheap structural completeness check: a finished ZIM ends with a 16-byte
@@ -387,7 +464,7 @@ impl Archive {
     // ── internals ──────────────────────────────────────────────────────────
 
     fn parse_dirent(&self, index: u32, at: usize) -> Result<Entry> {
-        let b = &self.mmap;
+        let (b, at) = self.source(at);
         // Every field offset is checked: `at` comes from the file.
         let f = |n: usize| off(at, n);
         let mime = u16le_checked(b, at)?;
@@ -526,13 +603,15 @@ impl Archive {
     }
 
     fn read_u32(&self, at: usize) -> Result<u32> {
-        u32le_checked(&self.mmap, at)
+        let (b, at) = self.source(at);
+        u32le_checked(b, at)
     }
     fn read_u64(&self, at: usize) -> Result<u64> {
-        if !fits(&self.mmap, at, 8) {
+        let (b, at) = self.source(at);
+        if !fits(b, at, 8) {
             return Err(Error::Malformed("u64 past EOF"));
         }
-        Ok(u64le(&self.mmap, at))
+        Ok(u64le(b, at))
     }
 }
 

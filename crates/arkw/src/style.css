@@ -13,11 +13,11 @@
   color-scheme: light dark;
 
   /* colour — light | dark */
-  --bg:      light-dark(#ffffff, #161616);
+  --bg:      light-dark(#ffffff, #121212);
   --fg:      light-dark(#1b1b1b, #e6e6e6);
   --muted:   light-dark(#6b6b6b, #9a9a9a);
   --line:    light-dark(#e2e2e2, #2c2c2c);
-  --line-2:  light-dark(#c4c4c4, #444444);
+  --line-2:  light-dark(#c4c4c4, #484848);
   --hover:   light-dark(#f5f5f5, #1f1f1f);
   --tile:    light-dark(#ececec, #2a2a2a);
   --accent:  light-dark(#1a55c4, #7ea6ff);
@@ -68,11 +68,16 @@ p.error { color: var(--error); font-weight: 600; }
 .btn:hover, form.hero-search button:hover { background: var(--hover); text-decoration: none; }
 
 /* ── header ─────────────────────────────────────────────────────────────── */
+/* Lines go from edge to edge (header, footer) or are as wide as the text
+   (everything in between), never something else. --gutter puts the content of a
+   full-width bar exactly above the page's. */
+header.top, footer.site {
+  --gutter: max(var(--s-6), calc((100% - var(--measure-wide)) / 2 + var(--s-6)));
+  width: 100%; padding-inline: var(--gutter);
+}
 header.top {
   display: flex; gap: var(--s-4); align-items: center;
-  max-width: var(--measure-wide); width: 100%; margin: 0 auto;
-  padding: var(--s-3) var(--s-6);
-  border-bottom: 1px solid var(--fg);
+  padding-block: var(--s-3); border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 800; font-size: var(--t-lg); color: var(--fg); letter-spacing: -.01em; }
 .brand:hover { text-decoration: none; }
@@ -82,7 +87,7 @@ form.search, form.hero-search {
   display: flex; align-items: center; gap: var(--s-2);
   border: 1px solid var(--line-2); border-radius: var(--r); background: var(--bg); color: var(--muted);
 }
-form.search:focus-within, form.hero-search:focus-within { border-color: var(--accent); outline: 1px solid var(--accent); }
+form.search:focus-within, form.hero-search:focus-within { border-color: var(--accent); }
 form.search input, form.hero-search input {
   flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit;
 }
@@ -109,7 +114,7 @@ nav.filters { display: flex; flex-direction: column; gap: var(--s-1); margin: 0 
 .chips { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-3); }
 .chips-label { color: var(--muted); min-width: 5.5rem; }
 a.chip { color: var(--accent); }
-a.chip small { color: var(--muted); font-size: inherit; }
+a.chip small { color: var(--muted); font-size: inherit; margin-left: .3em; }
 a.chip small::before { content: "("; }
 a.chip small::after { content: ")"; }
 a.chip[aria-current] { color: var(--fg); font-weight: 700; }
@@ -118,17 +123,17 @@ a.chip[aria-current] { color: var(--fg); font-weight: 700; }
 section.shelf { margin-bottom: var(--s-8); }
 .shelf-head {
   display: flex; align-items: baseline; gap: var(--s-2);
-  font-size: var(--t-sm); font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
-  margin: 0; padding-bottom: var(--s-1); border-bottom: 1px solid var(--fg);
+  font-size: var(--t-lg); font-weight: 700;
+  margin: 0; padding-bottom: var(--s-2); border-bottom: 1px solid var(--line-2);
 }
 .shelf-head a { color: var(--fg); }
 .shelf-head small { color: var(--muted); font-weight: 400; }
 
 ul.books { list-style: none; padding: 0; margin: 0 0 var(--s-6); }
-ul.books > li { border-bottom: 1px solid var(--line); }
+ul.books > li + li { border-top: 1px solid var(--line); }
 a.book {
   display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: var(--s-1) var(--s-4);
-  align-items: start; padding: var(--s-3) var(--s-2); color: var(--fg);
+  align-items: center; padding: var(--s-3) 0; color: var(--fg);
 }
 a.book:hover { background: var(--hover); text-decoration: none; }
 a.book:hover strong { text-decoration: underline; }
@@ -140,19 +145,21 @@ img.cover { object-fit: contain; }
 }
 .info { display: flex; flex-direction: column; min-width: 0; }
 .info strong { color: var(--accent); font-weight: 600; }
+.info strong small { color: var(--muted); font-size: var(--t-sm); font-weight: 400; margin-left: var(--s-2); display: inline-block; }
 .desc { color: var(--fg); font-size: var(--t-sm); }
+/* Two columns, two lines: articles · language / date · size. */
 .facts {
-  display: flex; flex-direction: column; align-items: flex-end; gap: 0;
+  display: grid; grid-template-columns: 8.5rem 5.5rem; gap: 0 var(--s-4);
   font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;
   text-align: right;
 }
 
 /* ── home: gallery view — the same cards as tiles in a responsive grid ───── */
 ul.books.gallery {
-  display: grid; gap: var(--s-3);
+  display: grid; gap: var(--s-3); margin-top: var(--s-3);
   grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
 }
-ul.books.gallery > li { border-bottom: 0; }
+ul.books.gallery > li { border: 0; }
 ul.books.gallery a.book {
   grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center;
   gap: var(--s-2); height: 100%; align-content: start; padding: var(--s-4) var(--s-3);
@@ -165,8 +172,9 @@ ul.books.gallery .desc {
   display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2;
   -webkit-box-orient: vertical; overflow: hidden;
 }
+ul.books.gallery .info strong small { display: block; margin: 0; }
 ul.books.gallery .facts {
-  flex-direction: row; flex-wrap: wrap; justify-content: center;
+  display: flex; flex-direction: row; flex-wrap: wrap; justify-content: center;
   align-items: baseline; gap: 0 var(--s-2); text-align: center; white-space: normal;
 }
 
@@ -193,8 +201,8 @@ p.meta { margin: 0; font-size: var(--t-xs); color: var(--muted); }
 aside.titles { align-self: start; font-size: var(--t-sm); }
 section.hits + section.hits { margin-top: var(--s-6); }
 section.hits h2 {
-  font-size: var(--t-xs); text-transform: uppercase; letter-spacing: .06em; font-weight: 700;
-  margin: 0 0 var(--s-2); padding-bottom: var(--s-1); border-bottom: 1px solid var(--fg);
+  font-size: var(--t-sm); font-weight: 700;
+  margin: 0 0 var(--s-2); padding-bottom: var(--s-1); border-bottom: 1px solid var(--line-2);
 }
 section.hits li a { display: flex; justify-content: space-between; gap: var(--s-2); }
 section.hits li small { color: var(--muted); }
@@ -209,7 +217,7 @@ section.oops .code { font-family: var(--mono); color: var(--muted); margin: 0; }
 
 /* ── footer ─────────────────────────────────────────────────────────────── */
 footer.site {
-  width: 100%; max-width: var(--measure-wide); margin: var(--s-12) auto 0; padding: var(--s-4) var(--s-6);
+  margin-top: var(--s-12); padding-block: var(--s-4);
   font-size: var(--t-xs); color: var(--muted); border-top: 1px solid var(--line);
 }
 footer.site a { color: inherit; text-decoration: underline; }
@@ -221,7 +229,7 @@ body.viewer { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
 nav.bookbar {
   flex: none; display: flex; align-items: center; gap: var(--s-2);
   position: relative; height: 2.5rem; padding: 0 var(--s-3);
-  border-bottom: 1px solid var(--line-2); font-size: var(--t-sm);
+  border-bottom: 1px solid var(--line); font-size: var(--t-sm);
 }
 nav.bookbar .brand { font-size: var(--t-md); }
 nav.bookbar .sep { color: var(--muted); }
@@ -255,7 +263,7 @@ ul.suggest {
 ul.suggest li { padding: .3rem .6rem; cursor: pointer; color: var(--fg); }
 ul.suggest li:hover, ul.suggest li[aria-selected] { background: var(--hover); }
 ul.suggest li:last-child { color: var(--muted); }
-iframe#book { flex: 1; width: 100%; border: 0; display: block; background: #fff; }
+iframe#book { flex: 1; width: 100%; border: 0; display: block; background: var(--bg); }
 
 /* ── fingers: a phone either way up, a tablet ───────────────────────────── */
 /* 44px targets, and 16px inputs: iPhones zoom the whole page into anything
@@ -307,7 +315,7 @@ iframe#book { flex: 1; width: 100%; border: 0; display: block; background: #fff;
 
   /* List rows only: the gallery's tiles keep their own single column. */
   ul.books:not(.gallery) a.book { grid-template-columns: 40px minmax(0, 1fr); padding-inline: 0; }
-  ul.books:not(.gallery) .facts { grid-column: 2; flex-direction: row; flex-wrap: wrap; gap: 0 var(--s-3); align-items: baseline; }
+  ul.books:not(.gallery) .facts { grid-column: 2; display: flex; flex-direction: row; flex-wrap: wrap; gap: 0 var(--s-3); align-items: baseline; }
   ul.books.gallery { grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); }
 
   /* Book bar: arkw / title · search · Menu, on one line. The search is its

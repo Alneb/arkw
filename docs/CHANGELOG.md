@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1 — 2026-12-26
+
+- Searches keep much less in memory: articles read for excerpts are not cached,
+  and the additional index handles of 1.4.0 are opened only when needed.
+
 ## 1.4.0 — 2026-12-26
 
 - Faster searches in libraries on hard disks, without needing an SSD. A word not

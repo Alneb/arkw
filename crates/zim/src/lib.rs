@@ -527,7 +527,16 @@ impl Archive {
             EntryKind::Content { cluster, blob, .. } => (cluster, blob),
             EntryKind::Redirect { .. } => return Err(Error::Malformed("blob of a redirect")),
         };
-        self.cluster_blob(cluster, blob)
+        self.cluster_blob(cluster, blob, true)
+    }
+
+    /// [`read_blob`](Self::read_blob) for content that won't be asked for again
+    /// soon: what was decompressed for it is not kept in memory.
+    pub fn read_blob_once(&self, entry: &Entry) -> Result<Vec<u8>> {
+        match entry.kind {
+            EntryKind::Content { cluster, blob, .. } => self.cluster_blob(cluster, blob, false),
+            EntryKind::Redirect { .. } => Err(Error::Malformed("blob of a redirect")),
+        }
     }
 
     /// `len` bytes of the file at `offset` (from [`direct_access`]), or `None`
@@ -610,7 +619,7 @@ impl Archive {
         Ok((read(blob)?, read(next)?))
     }
 
-    fn cluster_blob(&self, cluster: u32, blob: u32) -> Result<Vec<u8>> {
+    fn cluster_blob(&self, cluster: u32, blob: u32, keep: bool) -> Result<Vec<u8>> {
         let cl_off = self.cluster_offset(cluster)?;
         let info = *self
             .mmap
@@ -625,8 +634,8 @@ impl Archive {
             return Ok(slice(&self.mmap, off(body, o0)?, off(body, o1)?)?.to_vec());
         }
 
-        // Compressed cluster: decompress the whole body once (cached), then slice.
-        let data = self.decompressed_cluster(cluster, cl_off, comp)?;
+        // Compressed cluster: decompress the whole body (cached if `keep`), then slice.
+        let data = self.decompressed_cluster(cluster, cl_off, comp, keep)?;
         let (o0, o1) = bounds_in(&data, blob, extended)?;
         Ok(slice(&data, o0, o1)?.to_vec())
     }
@@ -636,6 +645,7 @@ impl Archive {
         cluster: u32,
         cl_off: usize,
         comp: u8,
+        keep: bool,
     ) -> Result<std::sync::Arc<Vec<u8>>> {
         if let Some(hit) = self.cache.lock().unwrap().get(cluster) {
             return Ok(hit);
@@ -653,7 +663,9 @@ impl Archive {
             other => return Err(Error::Compression(other)),
         };
         let arc = std::sync::Arc::new(out);
-        self.cache.lock().unwrap().put(cluster, arc.clone());
+        if keep {
+            self.cache.lock().unwrap().put(cluster, arc.clone());
+        }
         Ok(arc)
     }
 

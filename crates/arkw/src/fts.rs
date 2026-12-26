@@ -45,7 +45,11 @@ pub struct Fts {
     db: Mutex<Database>,
     /// The same index again, to read several documents at once. Empty for a
     /// small book, whose index is in memory after a few reads.
-    readers: Vec<Mutex<Database>>,
+    /// Opened when first needed: together they take tens of MB.
+    readers: Vec<Mutex<Option<Database>>>,
+    /// Where the index is, to open them.
+    file: File,
+    offset: u64,
     /// How queries are stemmed; detected once at open time.
     stemming: Stemming<'static>,
     /// Value slot holding the article title (libzim `valuesmap`: `title:0`).
@@ -136,10 +140,6 @@ impl Fts {
         let valuesmap = db.metadata("valuesmap").map_err(err)?;
         let doc_count = db.doc_count().map_err(err)?;
         let readers = if doc_count < READERS_FROM { 0 } else { AT_ONCE };
-        let readers = (0..readers)
-            .map(|_| Database::open_embedded(&file, at.offset).map(Mutex::new))
-            .collect::<Result<_, _>>()
-            .map_err(err)?;
         let paths_are_titles = doc_count >= READERS_FROM && paths_are_titles(archive);
         Ok(Fts {
             doc_count,
@@ -148,7 +148,9 @@ impl Fts {
             wordcount_slot: value_slot(&valuesmap, "wordcount"),
             stemming,
             db: Mutex::new(db),
-            readers,
+            readers: (0..readers).map(|_| Mutex::new(None)).collect(),
+            file,
+            offset: at.offset,
         })
     }
 
@@ -165,10 +167,16 @@ impl Fts {
             return ids.iter().map(|id| read(&db, *id)).collect();
         }
         parallel::each(ids.len(), |i| {
-            let db = self.readers[i % self.readers.len()]
+            let mut reader = self.readers[i % self.readers.len()]
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            read(&db, ids[i])
+            if reader.is_none() {
+                *reader = Database::open_embedded(&self.file, self.offset).ok();
+            }
+            match &*reader {
+                Some(db) => read(db, ids[i]),
+                None => read(&self.db(), ids[i]),
+            }
         })
     }
 
@@ -430,7 +438,7 @@ pub fn article_text(archive: &Archive, entry: &zim::Entry) -> Option<String> {
     if !mime.starts_with("text/") {
         return None;
     }
-    let blob = archive.read_blob(&entry).ok()?;
+    let blob = archive.read_blob_once(&entry).ok()?;
     let html = String::from_utf8_lossy(&blob);
     // Infoboxes and link lists repeat the query's words more densely than any
     // sentence does, so excerpts came from there; the title is above the

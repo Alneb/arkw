@@ -40,6 +40,7 @@ impl TitleScan {
             return TitleScan(Vec::new());
         }
         let ns = a.content_namespace();
+        a.prefetch_entries(0, a.entry_count());
         TitleScan(
             (0..a.entry_count())
                 .filter_map(|i| a.entry_by_url_index(i).ok())

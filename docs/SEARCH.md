@@ -181,6 +181,8 @@ What helps is fewer reads, and several at once, so that the disk can sort them:
   that doesn't fill the page.
 - `Archive::read_signposts`: every 4096th path and title in memory, read in the
   background after the start. A binary search then begins at the right stretch.
+- That stretch (~400 KB) is read in one go, and the entry list is marked for random
+  reads: the system fetched up to 2 MB around each miss, 80 MB for one search.
 - Excerpts don't use Xapian's background model, which looks up every word of the
   article in the index.
 

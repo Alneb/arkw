@@ -188,7 +188,7 @@ impl Archive {
         let mmap = unsafe { Mmap::map(&file)? };
         let header = Header::parse(&mmap)?;
         let mime_list = parse_mime_list(&mmap, header.mime_list_pos as usize)?;
-        Ok(Archive {
+        let archive = Archive {
             file,
             by_path: OnceLock::new(),
             by_title: OnceLock::new(),
@@ -196,7 +196,86 @@ impl Archive {
             header,
             mime_list,
             cache: Mutex::new(ClusterCache::new(64)),
-        })
+        };
+        archive.expect_random_reads();
+        Ok(archive)
+    }
+
+    /// Tell the system that the entry list and the pointer tables are read here
+    /// and there. It would otherwise fetch up to megabytes around every miss.
+    fn expect_random_reads(&self) {
+        let h = &self.header;
+        let n = h.entry_count;
+        let table = |pos: u64, len: u64| Some((usize::try_from(pos).ok()?, len as usize));
+        let entries = n.checked_sub(1).and_then(|last| {
+            let (a, b) = (self.entry_offset(0).ok()?, self.entry_offset(last).ok()?);
+            Some((a, b.checked_sub(a)?))
+        });
+        let parts = [
+            table(h.url_ptr_pos, u64::from(n) * 8),
+            table(h.title_ptr_pos, u64::from(n) * 4),
+            table(h.cluster_ptr_pos, u64::from(h.cluster_count) * 8),
+            entries,
+        ];
+        for (start, len) in parts.into_iter().flatten() {
+            if start.checked_add(len).is_some_and(|e| e <= self.mmap.len()) {
+                // Only a hint.
+                let _ = self.mmap.advise_range(memmap2::Advice::Random, start, len);
+            }
+        }
+    }
+
+    /// Have `len` bytes at `start` read in the background, at most 4 MiB.
+    fn will_need(&self, start: usize, len: usize) {
+        /// Linux cuts a longer request to the disk's read-ahead size.
+        const PIECE: usize = 128 * 1024;
+        let end = start
+            .saturating_add(len.min(4 * 1024 * 1024))
+            .min(self.mmap.len());
+        for at in (start..end).step_by(PIECE) {
+            // Only a hint: without it the bytes are read when needed.
+            let _ = self
+                .mmap
+                .advise_range(memmap2::Advice::WillNeed, at, PIECE.min(end - at));
+        }
+    }
+
+    /// Have the entries `lo..=hi` of the entry list read in one go: a binary
+    /// search between them would otherwise read a dozen places one by one.
+    pub fn prefetch_entries(&self, lo: u32, hi: u32) {
+        /// Rather than that much, read what the search touches.
+        const MOST: usize = 4 * 1024 * 1024;
+        let hi = hi.min(self.header.entry_count.saturating_sub(1));
+        if lo > hi || (hi - lo) as usize > MOST / 8 {
+            return;
+        }
+        if let Ok(at) = off(self.header.url_ptr_pos as usize, lo as usize * 8) {
+            self.will_need(at, (hi - lo + 1) as usize * 8);
+        }
+        if let (Ok(a), Ok(b)) = (self.entry_offset(lo), self.entry_offset(hi)) {
+            // libzim writes entries in this order; others may not.
+            if let Some(len) = b.checked_sub(a).filter(|l| *l <= MOST) {
+                self.will_need(a, len + 256);
+            }
+        }
+    }
+
+    /// The same for the positions `lo..=hi` of the title list.
+    fn prefetch_titles(&self, lo: u32, hi: u32) {
+        let hi = hi.min(self.header.entry_count.saturating_sub(1));
+        if lo > hi || hi - lo > 8 * STEP {
+            return;
+        }
+        let table = self.header.title_ptr_pos as usize;
+        let at = |i: u32| off(table, i as usize * 4);
+        if let Ok(start) = at(lo) {
+            self.will_need(start, (hi - lo + 1) as usize * 4);
+        }
+        let entry = |i| self.read_u32(at(i)?);
+        if let (Ok(a), Ok(b)) = (entry(lo), entry(hi)) {
+            // Titles are mostly in the order of the paths.
+            self.prefetch_entries(a, b);
+        }
     }
 
     /// Read the signposts that make look-ups fast. Optional, and slow on a hard
@@ -248,8 +327,6 @@ impl Archive {
 
     /// Tell the system that this entry's content is about to be read, all of it.
     pub fn prefetch(&self, entry: &Entry) {
-        /// More than any compressed cluster; media can be stored in huge ones.
-        const MOST: usize = 4 * 1024 * 1024;
         let EntryKind::Content { cluster, .. } = entry.kind else {
             return;
         };
@@ -260,10 +337,7 @@ impl Archive {
             return;
         };
         if let Some(len) = end.min(self.mmap.len()).checked_sub(start) {
-            // Only a hint: without it the content is read when needed.
-            let _ = self
-                .mmap
-                .advise_range(memmap2::Advice::WillNeed, start, len.min(MOST));
+            self.will_need(start, len);
         }
     }
 
@@ -339,6 +413,7 @@ impl Archive {
             Some(posts) => posts.narrow(key, n),
             None => (0, n),
         };
+        self.prefetch_titles(lo, hi);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let Ok(e) = self.entry_by_title_index(mid) else {
@@ -389,9 +464,12 @@ impl Archive {
         if index >= self.header.entry_count {
             return Err(Error::OutOfRange(index));
         }
-        let ptr_pos = off(self.header.url_ptr_pos as usize, index as usize * 8)?;
-        let off = self.read_u64(ptr_pos)? as usize;
-        parse_dirent(&self.mmap, index, off)
+        parse_dirent(&self.mmap, index, self.entry_offset(index)?)
+    }
+
+    fn entry_offset(&self, index: u32) -> Result<usize> {
+        let at = off(self.header.url_ptr_pos as usize, index as usize * 8)?;
+        Ok(self.read_u64(at)? as usize)
     }
 
     /// Read the directory entry at title-list position `n` (0-based, title order).
@@ -429,6 +507,7 @@ impl Archive {
             }
             None => (0, n),
         };
+        self.prefetch_entries(lo, hi);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let e = self.entry_by_url_index(mid).ok()?;

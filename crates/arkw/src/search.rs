@@ -13,7 +13,7 @@
 //! only some of the words.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::task::JoinSet;
@@ -414,17 +414,34 @@ async fn show(page: Vec<(Arc<Book>, Cand)>, query: &str) -> Vec<Hit> {
             snippet: None,
         });
     }
+    // Filled in piece by piece: when time is up, what is there is shown.
+    let shown: Arc<Mutex<Vec<Shown>>> = Arc::new(Mutex::new(
+        std::iter::repeat_with(Shown::default)
+            .take(hits.len())
+            .collect(),
+    ));
     let query = query.to_owned();
     let until = Instant::now() + SHOW_TIME;
-    let (shown, _) = each_book(&books, SHOW_TIME + Duration::from_millis(500), move |b| {
-        show_book(b, &query, &wanted[&b.name], until)
+    let fill = shown.clone();
+    each_book(&books, SHOW_TIME, move |b| {
+        show_book(b, &query, &wanted[&b.name], until, &fill)
     })
     .await;
-    for (i, title, snippet) in shown.into_iter().flatten() {
-        hits[i].title = title;
-        hits[i].snippet = snippet;
+    let mut shown = shown.lock().unwrap_or_else(|p| p.into_inner());
+    for (hit, s) in hits.iter_mut().zip(shown.iter_mut()) {
+        if let Some(title) = s.title.take() {
+            hit.title = title;
+        }
+        hit.snippet = s.snippet.take();
     }
     hits
+}
+
+/// What [`show_book`] found out about a result.
+#[derive(Default)]
+struct Shown {
+    title: Option<String>,
+    snippet: Option<String>,
 }
 
 fn show_book(
@@ -432,26 +449,35 @@ fn show_book(
     query: &str,
     wanted: &[(usize, String, Option<Entry>)],
     until: Instant,
-) -> Vec<(usize, String, Option<String>)> {
+    shown: &Mutex<Vec<Shown>>,
+) {
     let a = &book.archive;
-    let found: Vec<(usize, Entry)> = wanted
-        .iter()
-        .filter_map(|(i, path, e)| Some((*i, e.clone().or_else(|| titles::entry_at(a, path))?)))
-        .collect();
+    let shown = || shown.lock().unwrap_or_else(|p| p.into_inner());
+    // All titles first: they are quick, and matter more.
+    let mut found: Vec<(usize, Entry)> = Vec::with_capacity(wanted.len());
+    for (i, path, known) in wanted {
+        if let Some(e) = known.clone().or_else(|| titles::entry_at(a, path)) {
+            shown()[*i].title = Some(e.title.clone());
+            found.push((*i, e));
+        }
+    }
     let entries: Vec<&Entry> = found.iter().map(|(_, e)| e).collect();
-    let snippets = match book.fts() {
-        Some(fts) => fts.snippets(a, query, &entries, until),
+    match book.fts() {
+        Some(fts) => fts.snippets(a, query, &entries, until, |n, s| {
+            shown()[found[n].0].snippet = Some(s);
+        }),
         // No index to mark words with: how the page begins.
-        None => entries
-            .iter()
-            .map(|e| (Instant::now() < until).then(|| crate::fts::lead(a, e))?)
-            .collect(),
-    };
-    found
-        .into_iter()
-        .zip(snippets)
-        .map(|((i, e), s)| (i, e.title, s))
-        .collect()
+        None => {
+            a.prefetch(entries.iter().copied());
+            for (i, e) in &found {
+                if Instant::now() >= until {
+                    break;
+                }
+                let lead = crate::fts::lead(a, e);
+                shown()[*i].snippet = lead;
+            }
+        }
+    }
 }
 
 /// `query` with its unknown words replaced by the closest known ones. A word any

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 — 2026-12-26
+
+- Results in half the time: to mark words in the excerpts, arkw ran the whole
+  search a second time.
+- When the disk is slow, titles and the excerpts that are ready are shown. They
+  used to be lost if the last one was late.
+
 ## 1.3.0 — 2026-12-26
 
 **Fast search in libraries on hard disks**

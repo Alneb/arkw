@@ -195,33 +195,33 @@ impl Fts {
         self.search(query, Mode::Typing, max)
     }
 
-    /// Highlighted excerpts of `entries` for `query`: one article read each, so
-    /// only for what is shown, and `None` for those left when `until` passes
-    /// (a cold disk). One unreadable article costs its own excerpt only.
+    /// Highlighted excerpts of `entries` for `query`, each given to `ready` with
+    /// its number as soon as it is made: one article read each, so only for what
+    /// is shown, and none after `until` (a slow disk).
     pub fn snippets(
         &self,
         archive: &Archive,
         query: &str,
         entries: &[&zim::Entry],
         until: Instant,
-    ) -> Vec<Option<String>> {
+        mut ready: impl FnMut(usize, String),
+    ) {
         archive.prefetch(entries.iter().copied());
-        // Read before taking the lock: other searches of this book can go on.
-        let texts: Vec<Option<String>> = entries
-            .iter()
-            .map(|e| (Instant::now() < until).then(|| article_text(archive, e))?)
-            .collect();
         let mut db = self.db();
-        let Ok(mset) = db.query(&fold_accents(query), self.stemming, Mode::Mark, 0, 1, 0) else {
-            return texts.into_iter().map(|_| None).collect();
+        // No results asked for (0): only the words matter here. Asking for one
+        // ran the whole search again, more than half the time of a page.
+        let Ok(mset) = db.query(&fold_accents(query), self.stemming, Mode::Mark, 0, 0, 0) else {
+            return;
         };
-        texts
-            .into_iter()
-            .map(|t| {
-                let s = tidy_snippet(&mset.snippet(&t?, SNIPPET_LEN).ok()?);
-                (!s.is_empty()).then_some(s)
-            })
-            .collect()
+        for (i, e) in entries.iter().enumerate() {
+            if Instant::now() >= until {
+                return;
+            }
+            let marked = article_text(archive, e).and_then(|t| mset.snippet(&t, SNIPPET_LEN).ok());
+            if let Some(s) = marked.map(|s| tidy_snippet(&s)).filter(|s| !s.is_empty()) {
+                ready(i, s);
+            }
+        }
     }
 
     /// Does any document have this word, in any form the stemmer equates?

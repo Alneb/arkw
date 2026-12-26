@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "arkw"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "xapian-sys"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "cc",
  "libz-sys",
@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "zim"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "liblzma",

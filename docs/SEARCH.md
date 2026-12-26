@@ -40,7 +40,7 @@ Code: `search.rs` (the steps), `rank.rs` (scores, pure functions), `titles.rs`
    > some of the words. Case, accents and punctuation don't count; a site name
    or a qualifier in brackets after the title doesn't either. A redirect's title
    counts for the page it leads to. This is done for the head of each book's
-   list (10–100 hits, depending on the number of books); the rest follows by
+   list (4–30 hits, depending on the number of books); the rest follows by
    percent. The head's size never depends on the page asked for, or results
    would move between pages.
 3. **Show** the page asked for: titles as the book writes them, and excerpts
@@ -170,6 +170,9 @@ What helps is fewer reads, and several at once, so that the disk can sort them:
 
 - `parallel.rs`: documents, entries and articles are read on eight threads.
   Xapian handles are not thread-safe, so large books have eight more of them.
+- Few candidates: up to 100 of each book were looked up to rank them, two reads
+  each. The page named is found by the title search anyway. Where paths are
+  titles (wikis), the title isn't read from the index at all.
 - Of several books, only the head of each list is asked for; the rest only if
   that doesn't fill the page.
 - `Archive::read_signposts`: every 4096th path and title in memory, read in the

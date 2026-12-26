@@ -119,7 +119,7 @@ struct Part {
 /// change places between pages. Small for many books: each hit is a read from
 /// the disk, and the page named is found by the title search anyway.
 fn head_len(books: usize) -> u32 {
-    (400 / books.max(1) as u32).clamp(10, 100)
+    (100 / books.max(1) as u32).clamp(4, 30)
 }
 
 /// Fill in the results for `res.pattern` in `books`.
@@ -352,7 +352,7 @@ fn ask_book(book: &Arc<Book>, query: &str, mode: Mode, head: u32, want: u32) -> 
         return part;
     }
     let limit = if fts.is_some() {
-        TITLES_INDEXED.min(head as usize / 2)
+        TITLES_INDEXED.min(head as usize)
     } else {
         TITLES_ONLY
     };
@@ -363,7 +363,7 @@ fn ask_book(book: &Arc<Book>, query: &str, mode: Mode, head: u32, want: u32) -> 
         .map(|(i, c)| (c.path.clone(), i))
         .collect();
     let fetched_all = !part.more;
-    for t in titles::find(book, &query_kept, limit) {
+    for t in titles::find(book, &query_kept, limit, head as usize + 10) {
         if rank::words(&t.matched).iter().any(|w| excluded.contains(w)) {
             continue;
         }
@@ -702,6 +702,6 @@ mod tests {
 
     #[test]
     fn head_is_bounded() {
-        assert_eq!((head_len(0), head_len(1), head_len(50)), (100, 100, 10));
+        assert_eq!((head_len(0), head_len(1), head_len(50)), (30, 30, 4));
     }
 }

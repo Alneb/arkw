@@ -28,6 +28,8 @@ use xapian_sys::{Database, Mode, Stemming};
 use zim::Archive;
 
 use crate::parallel::{self, AT_ONCE};
+use crate::rank::words;
+use crate::titles::is_page;
 
 /// Article text fed to the snippet generator is capped: a snippet only needs
 /// the neighbourhood of the first matches, and some articles are megabytes.
@@ -47,7 +49,9 @@ pub struct Fts {
     /// How queries are stemmed; detected once at open time.
     stemming: Stemming<'static>,
     /// Value slot holding the article title (libzim `valuesmap`: `title:0`).
+    /// None also if the paths say the same (`paths_are_titles`).
     title_slot: Option<u32>,
+    paths_are_titles: bool,
     /// Value slot holding the article word count (`wordcount:1`).
     wordcount_slot: Option<u32>,
     pub doc_count: u32,
@@ -136,9 +140,11 @@ impl Fts {
             .map(|_| Database::open_embedded(&file, at.offset).map(Mutex::new))
             .collect::<Result<_, _>>()
             .map_err(err)?;
+        let paths_are_titles = doc_count >= READERS_FROM && paths_are_titles(archive);
         Ok(Fts {
             doc_count,
-            title_slot: value_slot(&valuesmap, "title"),
+            title_slot: value_slot(&valuesmap, "title").filter(|_| !paths_are_titles),
+            paths_are_titles,
             wordcount_slot: value_slot(&valuesmap, "wordcount"),
             stemming,
             db: Mutex::new(db),
@@ -191,9 +197,12 @@ impl Fts {
             // ZIMs (pre-v6 namespaces) used `A/…`. Strip a one-letter ns.
             let path = strip_namespace(&data).to_owned();
             hits.push(Hit {
-                title: title
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| title_from_path(&path)),
+                title: title.filter(|t| !t.is_empty()).unwrap_or_else(|| {
+                    match self.paths_are_titles {
+                        true => path.replace('_', " "),
+                        false => title_from_path(&path),
+                    }
+                }),
                 percent: hit.percent.clamp(0, 100) as u32,
                 docid: hit.docid,
                 path,
@@ -317,6 +326,25 @@ fn strip_namespace(data: &str) -> &str {
 }
 
 /// `questions/12/Climate_change.html` → `Climate change`.
+/// Is every page's path its title, as in a wiki (`Climate_change`)? Then titles
+/// need not be read from the index: on a hard disk, half the time of a search.
+/// Looks at some pages all over the archive.
+fn paths_are_titles(a: &Archive) -> bool {
+    const PLACES: u32 = 24;
+    let n = a.entry_count();
+    let pages: Vec<_> = (1..PLACES)
+        .filter_map(|i| {
+            let at = (u64::from(n) * u64::from(i) / u64::from(PLACES)) as u32;
+            (at..n.min(at + 16))
+                .filter_map(|i| a.entry_by_url_index(i).ok())
+                .find(|e| is_page(a, e))
+        })
+        .collect();
+    let same = |e: &&zim::Entry| words(&e.title) == words(&e.path);
+    // One may differ: a few pages of a wiki set another title.
+    pages.len() >= 8 && pages.iter().filter(same).count() + 1 >= pages.len()
+}
+
 fn title_from_path(path: &str) -> String {
     let last = path
         .trim_end_matches('/')

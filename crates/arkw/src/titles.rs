@@ -15,8 +15,8 @@ use zim::{Archive, Entry};
 use crate::library::Book;
 use crate::rank::{closeness, words, ALL_WORDS};
 
-/// Titles looked at per spelling before ranking them.
-const POOL: usize = 40;
+/// Titles looked at per spelling before ranking them, for suggestions.
+pub const POOL: usize = 40;
 /// Archives above this are not scanned: 300,000 titles take ~10 MB and, from a
 /// disk that is not warmed up, seconds.
 const SCAN_MAX: u32 = 300_000;
@@ -63,8 +63,8 @@ pub fn is_page(a: &Archive, e: &Entry) -> bool {
 }
 
 /// Pages whose title has all the words of `term` (the last one possibly
-/// unfinished), best first.
-pub fn find(book: &Book, term: &str, limit: usize) -> Vec<TitleHit> {
+/// unfinished), best first. Of each source, `pool` titles are looked at.
+pub fn find(book: &Book, term: &str, limit: usize, pool_size: usize) -> Vec<TitleHit> {
     let query = words(term);
     if term.trim().is_empty() {
         return Vec::new();
@@ -88,14 +88,14 @@ pub fn find(book: &Book, term: &str, limit: usize) -> Vec<TitleHit> {
         }
     };
     for v in spellings(term.trim()) {
-        for e in a.titles_with_prefix(ns, &v, POOL) {
+        for e in a.titles_with_prefix(ns, &v, pool_size) {
             // A prefix match is a match, even inside a word the score rejects.
             let c = score(&e.title).max(ALL_WORDS) - u32::from(e.is_redirect());
             pool.push((c, e.title.clone(), At::Entry(e)));
         }
     }
     if let Some(index) = book.title_index() {
-        if let Ok(page) = index.typing(term, POOL as u32) {
+        if let Ok(page) = index.typing(term, pool_size as u32) {
             for h in page.hits {
                 pool.push((score(&h.title), h.title, At::Path(h.path)));
             }

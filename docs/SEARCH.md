@@ -40,7 +40,7 @@ Code: `search.rs` (the steps), `rank.rs` (scores, pure functions), `titles.rs`
    > some of the words. Case, accents and punctuation don't count; a site name
    or a qualifier in brackets after the title doesn't either. A redirect's title
    counts for the page it leads to. This is done for the head of each book's
-   list (25–100 hits, depending on the number of books); the rest follows by
+   list (10–100 hits, depending on the number of books); the rest follows by
    percent. The head's size never depends on the page asked for, or results
    would move between pages.
 3. **Show** the page asked for: titles as the book writes them, and excerpts
@@ -166,10 +166,16 @@ A search is thousands of small reads all over the index, ~10 ms each on a hard
 disk. Measured with full Wikipedias on one: 9.5 s for a word in all books, most of
 them giving up; 12 s in the English Wikipedia alone.
 
-`--index-dir` keeps what a search reads on a faster disk (`indexes.rs`): the two
-Xapian indexes, and the end of the file with the entry list and pointer tables,
-which look-ups need. Only excerpts then come from the
-hard disk, eight articles at a time, so that the disk can sort the reads. Without the option nothing changes.
+What helps is fewer reads, and several at once, so that the disk can sort them:
+
+- `parallel.rs`: documents, entries and articles are read on eight threads.
+  Xapian handles are not thread-safe, so large books have eight more of them.
+- Of several books, only the head of each list is asked for; the rest only if
+  that doesn't fill the page.
+- `Archive::read_signposts`: every 4096th path and title in memory, read in the
+  background after the start. A binary search then begins at the right stretch.
+- Excerpts don't use Xapian's background model, which looks up every word of the
+  article in the index.
 
 ## Prior art
 

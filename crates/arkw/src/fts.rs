@@ -17,7 +17,7 @@
 
 use std::fs::File;
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -27,18 +27,23 @@ use unicode_normalization::UnicodeNormalization;
 use xapian_sys::{Database, Mode, Stemming};
 use zim::Archive;
 
+use crate::parallel::{self, AT_ONCE};
+
 /// Article text fed to the snippet generator is capped: a snippet only needs
 /// the neighbourhood of the first matches, and some articles are megabytes.
 const SNIPPET_TEXT_CAP: usize = 256 * 1024;
 /// Target snippet length in bytes (kiwix shows ~a paragraph).
 const SNIPPET_LEN: usize = 300;
 
-/// Articles read at the same time for one book's excerpts.
-const ARTICLES_AT_ONCE: usize = 8;
+/// Books with fewer documents need no `Fts::readers`.
+const READERS_FROM: u32 = 20_000;
 
 /// An opened full-text index of one book.
 pub struct Fts {
     db: Mutex<Database>,
+    /// The same index again, to read several documents at once. Empty for a
+    /// small book, whose index is in memory after a few reads.
+    readers: Vec<Mutex<Database>>,
     /// How queries are stemmed; detected once at open time.
     stemming: Stemming<'static>,
     /// Value slot holding the article title (libzim `valuesmap`: `title:0`).
@@ -58,7 +63,8 @@ pub struct Hit {
     pub title: String,
     /// Xapian relevance 0–100.
     pub percent: u32,
-    pub word_count: Option<u32>,
+    /// Its number in the index, for [`Fts::word_counts`].
+    pub docid: u32,
 }
 
 /// One book's best results.
@@ -96,28 +102,16 @@ impl std::fmt::Display for Unavailable {
 
 impl Fts {
     /// Open the embedded index of the articles' text.
-    /// `local`: a folder with copies of the indexes (`indexes.rs`).
-    pub fn open(archive: &Archive, path: &Path, local: Option<&Path>) -> Result<Fts, Unavailable> {
-        let copy = local.map(|d| d.join("fulltext"));
-        Self::open_index(archive, path, "fulltext/xapian", copy)
+    pub fn open(archive: &Archive, path: &Path) -> Result<Fts, Unavailable> {
+        Self::open_index(archive, path, "fulltext/xapian")
     }
 
     /// Open the embedded index of the titles alone (libzim's suggestions).
-    pub fn open_titles(
-        archive: &Archive,
-        path: &Path,
-        local: Option<&Path>,
-    ) -> Result<Fts, Unavailable> {
-        let copy = local.map(|d| d.join("title"));
-        Self::open_index(archive, path, "title/xapian", copy)
+    pub fn open_titles(archive: &Archive, path: &Path) -> Result<Fts, Unavailable> {
+        Self::open_index(archive, path, "title/xapian")
     }
 
-    fn open_index(
-        archive: &Archive,
-        path: &Path,
-        name: &str,
-        copy: Option<PathBuf>,
-    ) -> Result<Fts, Unavailable> {
+    fn open_index(archive: &Archive, path: &Path, name: &str) -> Result<Fts, Unavailable> {
         let entry = archive
             .entry_by_path(b'X', name)
             .ok_or(Unavailable::NoIndex)?;
@@ -128,30 +122,27 @@ impl Fts {
             .direct_access(&entry)
             .map_err(|e| Unavailable::Open(e.to_string()))?
             .ok_or(Unavailable::Compressed)?;
-        // The copy, if there is one of the right size; else in place.
-        let copy = copy
-            .and_then(|p| File::open(p).ok())
-            .filter(|f| f.metadata().is_ok_and(|m| m.len() == at.len));
-        let (file, offset) = match copy {
-            Some(f) => (f, 0),
-            None => (
-                File::open(path).map_err(|e| Unavailable::Open(e.to_string()))?,
-                at.offset,
-            ),
-        };
-        let db =
-            Database::open_embedded(&file, offset).map_err(|e| Unavailable::Open(e.to_string()))?;
+        let file = File::open(path).map_err(|e| Unavailable::Open(e.to_string()))?;
+        let db = Database::open_embedded(&file, at.offset)
+            .map_err(|e| Unavailable::Open(e.to_string()))?;
 
         let err = |e: xapian_sys::Error| Unavailable::Open(e.to_string());
         let lang = stemmer_for(&db.metadata("language").map_err(err)?).unwrap_or("");
         let stemming = db.stemming(lang).map_err(err)?;
         let valuesmap = db.metadata("valuesmap").map_err(err)?;
+        let doc_count = db.doc_count().map_err(err)?;
+        let readers = if doc_count < READERS_FROM { 0 } else { AT_ONCE };
+        let readers = (0..readers)
+            .map(|_| Database::open_embedded(&file, at.offset).map(Mutex::new))
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
         Ok(Fts {
-            doc_count: db.doc_count().map_err(err)?,
+            doc_count,
             title_slot: value_slot(&valuesmap, "title"),
             wordcount_slot: value_slot(&valuesmap, "wordcount"),
             stemming,
             db: Mutex::new(db),
+            readers,
         })
     }
 
@@ -161,36 +152,64 @@ impl Fts {
         self.db.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// `read` for each of these documents, in the same order.
+    fn read_docs<T: Send>(&self, ids: &[u32], read: impl Fn(&Database, u32) -> T + Sync) -> Vec<T> {
+        if self.readers.is_empty() {
+            let db = self.db();
+            return ids.iter().map(|id| read(&db, *id)).collect();
+        }
+        parallel::each(ids.len(), |i| {
+            let db = self.readers[i % self.readers.len()]
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            read(&db, ids[i])
+        })
+    }
+
     /// The best `max` matches of `query`. Reads the index only.
     pub fn search(&self, query: &str, mode: Mode, max: u32) -> Result<Page, xapian_sys::Error> {
-        let mut db = self.db();
         let count = if mode == Mode::Typing {
             0
         } else {
             COUNT_EXACTLY
         };
-        let mset = db.query(&fold_accents(query), self.stemming, mode, 0, max, count)?;
-        let mut hits = Vec::with_capacity(mset.len() as usize);
-        for i in 0..mset.len() {
-            let raw = mset.hit(i)?;
+        let (total, exact, found) = {
+            let mut db = self.db();
+            let mset = db.query(&fold_accents(query), self.stemming, mode, 0, max, count)?;
+            let found: Vec<_> = (0..mset.len()).map(|i| mset.hit(i)).collect();
+            (mset.estimated(), mset.exact(), found)
+        };
+        let ids: Vec<u32> = found.iter().map(|h| h.docid).collect();
+        let docs = self.read_docs(&ids, |db, id| {
+            let title = self.title_slot.and_then(|s| db.value(id, s).ok());
+            Ok::<_, xapian_sys::Error>((db.data(id)?, title))
+        });
+        let mut hits = Vec::with_capacity(found.len());
+        for (hit, doc) in found.into_iter().zip(docs) {
+            let (data, title) = doc?;
             // Document data is the namespaced path (`C/torrenting`); older
             // ZIMs (pre-v6 namespaces) used `A/…`. Strip a one-letter ns.
-            let path = strip_namespace(&raw.data).to_owned();
-            let slot = |s: Option<u32>| s.and_then(|s| mset.value(i, s).ok());
-            let title = slot(self.title_slot)
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| title_from_path(&path));
+            let path = strip_namespace(&data).to_owned();
             hits.push(Hit {
-                title,
-                percent: raw.percent.clamp(0, 100) as u32,
-                word_count: slot(self.wordcount_slot).and_then(|v| v.trim().parse().ok()),
+                title: title
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| title_from_path(&path)),
+                percent: hit.percent.clamp(0, 100) as u32,
+                docid: hit.docid,
                 path,
             });
         }
-        Ok(Page {
-            total: mset.estimated(),
-            exact: mset.exact(),
-            hits,
+        Ok(Page { total, exact, hits })
+    }
+
+    /// How many words these documents have. Not part of a [`Hit`]: it is one
+    /// more read for each, and few of them are shown.
+    pub fn word_counts(&self, docids: &[u32]) -> Vec<Option<u32>> {
+        let Some(slot) = self.wordcount_slot else {
+            return vec![None; docids.len()];
+        };
+        self.read_docs(docids, |db, id| {
+            db.value(id, slot).ok()?.trim().parse().ok()
         })
     }
 
@@ -220,13 +239,13 @@ impl Fts {
         let next = AtomicUsize::new(0);
         std::thread::scope(|threads| {
             let (tx, texts) = std::sync::mpsc::channel();
-            for _ in 0..ARTICLES_AT_ONCE.min(entries.len()) {
+            for _ in 0..AT_ONCE.min(entries.len()) {
                 let (tx, next) = (tx.clone(), &next);
                 threads.spawn(move || {
                     while Instant::now() < until {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(e) = entries.get(i) else { return };
-                        archive.prefetch(std::iter::once(*e));
+                        archive.prefetch(e);
                         let _ = tx.send((i, article_text(archive, e)));
                     }
                 });
@@ -243,8 +262,9 @@ impl Fts {
 
     /// Does any document have this word, in any form the stemmer equates?
     pub fn knows(&self, word: &str) -> bool {
-        self.search(word, Mode::AnyWord, 1)
-            .is_ok_and(|p| !p.hits.is_empty())
+        self.db()
+            .query(&fold_accents(word), self.stemming, Mode::AnyWord, 0, 1, 0)
+            .is_ok_and(|m| !m.is_empty())
     }
 
     /// Indexed words that start with `prefix` (see `Database::words`).

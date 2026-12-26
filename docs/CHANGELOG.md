@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.0 — unreleased
+
+- Faster searches in libraries on hard disks, without needing an SSD:
+  - result titles, pages and excerpts are read several at a time, so that the
+    disk can choose the shortest way;
+  - each of several books is asked for fewer results at first, and for more only
+    if the page isn't full;
+  - every 4096th name of a book's entry list is kept in memory, so that finding a
+    page moves the disk's arm two or three times instead of twenty;
+  - indexes are opened at the start, not by the first search.
+- `--index-dir`, new in 1.3.0, is gone again. Its folder can be deleted.
+- The list of books looks as it did in 1.2.0. Only the corrections of 1.3.0 stay:
+  books with a dark mode of their own are left alone, and the lines.
+
 ## 1.3.2 — 2026-12-26
 
 - Excerpts take almost no time besides reading the articles: Xapian looked up

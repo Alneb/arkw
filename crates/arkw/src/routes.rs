@@ -1283,7 +1283,7 @@ mod http_tests {
                 std::fs::copy(&src, &dst).unwrap();
             }
         }
-        let lib = library::scan(&dir, None, &Library::default());
+        let lib = library::scan(&dir, &Library::default());
         assert_eq!(lib.len(), books.len());
         Some(router(AppState {
             lib: Arc::new(ArcSwap::from_pointee(lib)),
@@ -1319,7 +1319,7 @@ mod http_tests {
             std::fs::copy(&fixture, &dst).unwrap();
         }
         std::fs::write(dir.join(".partial.zim.part"), b"junk").unwrap();
-        let lib = library::scan(&dir, None, &Library::default());
+        let lib = library::scan(&dir, &Library::default());
         assert_eq!(lib.len(), 1, "only the finished .zim is served");
         Some(router(AppState {
             lib: Arc::new(ArcSwap::from_pointee(lib)),
@@ -1524,7 +1524,9 @@ mod http_tests {
         let at = |what: &str| dark.find(what).expect(what);
         assert!(at("src=\"/_arkw/book.js\"") < at("id=\"__arkw_theme\""));
         assert_eq!(get(&app, "/_arkw/book.js", None).await.0, StatusCode::OK);
-        assert!(dark.contains("filter:invert(.93)") && !dark.contains("prefers-color-scheme:dark"));
+        assert!(
+            dark.contains("filter:invert(.914)") && !dark.contains("prefers-color-scheme:dark")
+        );
         assert_ne!(hd[header::ETAG], h[header::ETAG]);
         let (_, _, light) = get(
             &app,
@@ -1731,7 +1733,7 @@ mod http_tests {
         // The toolbar colour follows a forced theme, in the viewer too.
         for uri in ["/".to_string(), format!("/viewer/{BOOK}")] {
             let html = page(uri, Some(("cookie", "arkw_theme=dark"))).await;
-            assert!(html.contains("<meta name=\"theme-color\" content=\"#121212\">"));
+            assert!(html.contains("<meta name=\"theme-color\" content=\"#161616\">"));
         }
 
         // Home takes focus by script, on computers only: `autofocus` raises

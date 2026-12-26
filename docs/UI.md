@@ -73,11 +73,11 @@ Firefox 120, Safari 17.5 — all 2024); older browsers are not a target.
 
 | token      | light     | dark      | use                         |
 |------------|-----------|-----------|-----------------------------|
-| `--bg`     | `#ffffff` | `#121212` | page                        |
+| `--bg`     | `#ffffff` | `#161616` | page                        |
 | `--fg`     | `#1b1b1b` | `#e6e6e6` | ink                         |
 | `--muted`  | `#6b6b6b` | `#9a9a9a` | secondary text              |
 | `--line`   | `#e2e2e2` | `#2c2c2c` | rows, header, footer        |
-| `--line-2` | `#c4c4c4` | `#484848` | input borders, section rules |
+| `--line-2` | `#c4c4c4` | `#444444` | input borders, section rules |
 | `--hover`  | `#f5f5f5` | `#1f1f1f` | row hover                   |
 | `--accent` | `#1a55c4` | `#7ea6ff` | links, focus                |
 | `--visited`| `#5b3f9e` | `#b49cf0` | visited result titles       |
@@ -93,7 +93,7 @@ Books without an illustration get their initial on a plain grey tile.
 - The switch is three plain links → `/_arkw/theme?set=…&back=<this page>` →
   `Set-Cookie` + 303 back. `back` must be a local path (not `//`, `/\`, no
   control chars) so it can't be an open redirect. No JavaScript.
-- **Books:** dark mode inverts the book page (`filter: invert(.93)
+- **Books:** dark mode inverts the book page (`filter: invert(.914)
   hue-rotate(180deg)` on `html`: white becomes `--bg`) and counter-inverts media (`img`, `video`,
   `canvas`, `iframe`, inline `url(…)` backgrounds). A page that
   is dark by itself is left alone: `/_arkw/book.js` looks at its real background
@@ -144,8 +144,8 @@ Books without an illustration get their initial on a plain grey tile.
     (larger icon, centred title, clamped description). The choice rides along
     with the category/language filters in every link.
 - **Book row:** 40px illustration (or initial on a grey tile) · title (link
-  blue) + description · facts right-aligned in two lines (articles, language /
-  date, size; wrap under the title on phones). Whole row is one link to
+  blue) + description · facts stacked right-aligned (articles · language ·
+  date · size; wrap under the title on phones). Whole row is one link to
   `/viewer/{book}`; hover = light grey row, underlined title.
 - **Search results:** query as the heading, "N results" or "Results a–b of N ·
   in <scope>" ("about" only where N is an estimate); one list with the best match

@@ -206,6 +206,21 @@ arkw_mset* arkw_db_search(arkw_db* db, const char* query, const char* lang, int 
     });
 }
 
+// Everything about one document: its number comes from `arkw_mset_docid`, and the
+// database may be another handle than the one that searched, so that several
+// threads (one handle each) can read documents at once.
+uint32_t arkw_mset_docid(const arkw_mset* m, uint32_t i) { return *(m->mset.begin() + i); }
+
+char* arkw_db_doc_data(const arkw_db* db, uint32_t docid, size_t* len, char** err) {
+    return guarded<char*>(err, nullptr,
+                          [&] { return dup_bytes(db->db.get_document(docid).get_data(), len); });
+}
+
+char* arkw_db_doc_value(const arkw_db* db, uint32_t docid, uint32_t slot, size_t* len, char** err) {
+    return guarded<char*>(err, nullptr,
+                          [&] { return dup_bytes(db->db.get_document(docid).get_value(slot), len); });
+}
+
 void arkw_mset_free(arkw_mset* m) { delete m; }
 
 uint32_t arkw_mset_size(const arkw_mset* m) { return m->mset.size(); }
@@ -240,19 +255,6 @@ char* arkw_db_words(const arkw_db* db, const char* prefix, size_t min_len, size_
 
 int32_t arkw_mset_percent(const arkw_mset* m, uint32_t i) {
     return (m->mset.begin() + i).get_percent();
-}
-
-// Document data of hit `i` (libzim: the entry path, without namespace).
-char* arkw_mset_data(const arkw_mset* m, uint32_t i, size_t* len, char** err) {
-    return guarded<char*>(err, nullptr,
-                          [&] { return dup_bytes((m->mset.begin() + i).get_document().get_data(), len); });
-}
-
-// Value slot `slot` of hit `i` (libzim's `valuesmap` names the slots, e.g. title:0).
-char* arkw_mset_value(const arkw_mset* m, uint32_t i, uint32_t slot, size_t* len, char** err) {
-    return guarded<char*>(err, nullptr, [&] {
-        return dup_bytes((m->mset.begin() + i).get_document().get_value(slot), len);
-    });
 }
 
 // Highlighted snippet of `text` (the article's plain text) for this query.

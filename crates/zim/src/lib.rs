@@ -14,8 +14,9 @@
 //! A 127 GB archive therefore costs almost nothing until an entry is touched.
 
 use std::fs::File;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use memmap2::Mmap;
 
@@ -141,17 +142,36 @@ pub struct DirectAccess {
     pub len: u64,
 }
 
-/// The end of an archive, from another file (see [`Archive::use_tail`]).
-struct Tail {
-    map: Mmap,
-    /// Where in the archive it begins.
-    start: usize,
+/// Every [`STEP`]th key of a sorted list, in memory.
+///
+/// A binary search in a list of 30 million entries reads some 25 of them, the
+/// first 15 or so far apart: on a hard disk, 15 movements of its arm. With these
+/// it starts at the right stretch, and what is left lies in one place.
+struct Signposts(Vec<Key>);
+
+/// Namespace and name.
+type Key = (u8, Box<[u8]>);
+
+const STEP: u32 = 4096;
+
+impl Signposts {
+    /// Where the first entry not below `key` can be: `lo..=hi`, for `n` entries.
+    fn narrow(&self, key: (u8, &[u8]), n: u32) -> (u32, u32) {
+        let after = self.0.partition_point(|(ns, k)| (*ns, &**k) < key) as u32;
+        (
+            after.saturating_sub(1).saturating_mul(STEP).min(n),
+            after.saturating_mul(STEP).min(n),
+        )
+    }
 }
 
 /// A memory-mapped ZIM archive, ready for random access.
 pub struct Archive {
+    /// The same file, for reads that must not bring their surroundings along.
+    file: File,
+    by_path: OnceLock<Option<Signposts>>,
+    by_title: OnceLock<Option<Signposts>>,
     mmap: Mmap,
-    tail: Option<Tail>,
     header: Header,
     mime_list: Vec<String>,
     /// Decompressed-cluster cache, keyed by cluster index. Small, first in first out.
@@ -169,79 +189,81 @@ impl Archive {
         let header = Header::parse(&mmap)?;
         let mime_list = parse_mime_list(&mmap, header.mime_list_pos as usize)?;
         Ok(Archive {
+            file,
+            by_path: OnceLock::new(),
+            by_title: OnceLock::new(),
             mmap,
-            tail: None,
             header,
             mime_list,
             cache: Mutex::new(ClusterCache::new(64)),
         })
     }
 
-    /// The last part of the file, with the entry list and all pointer tables:
-    /// everything a lookup reads, and no content. `None` for an archive that is
-    /// laid out differently (the order is not part of the format).
-    pub fn tail(&self) -> Option<DirectAccess> {
-        let h = &self.header;
-        let first_entry = self.read_u64(h.url_ptr_pos as usize).ok()?;
-        let start = first_entry
-            .min(h.url_ptr_pos)
-            .min(h.title_ptr_pos)
-            .min(h.cluster_ptr_pos);
-        let last_cluster = self.cluster_offset(h.cluster_count.checked_sub(1)?).ok()?;
-        let len = self.file_len().checked_sub(start)?;
-        (last_cluster as u64 <= start).then_some(DirectAccess { offset: start, len })
-    }
-
-    /// Read the [`tail`](Self::tail) from `path`, a copy of it on a faster disk.
-    pub fn use_tail(&mut self, path: impl AsRef<Path>) -> Result<()> {
-        let at = self
-            .tail()
-            .ok_or(Error::Malformed("no separate entry list"))?;
-        // SAFETY: as in `open`: a file that nobody changes once it is in place.
-        let map = unsafe { Mmap::map(&File::open(path)?)? };
-        if map.len() as u64 != at.len {
-            return Err(Error::Malformed("copy of the entry list has another size"));
+    /// Read the signposts that make look-ups fast. Optional, and slow on a hard
+    /// disk (up to a minute for the largest archives), so for a background
+    /// thread; look-ups work before and during it.
+    pub fn read_signposts(&self) {
+        let n = self.header.entry_count;
+        if n < 8 * STEP {
+            return;
         }
-        self.tail = Some(Tail {
-            map,
-            start: at.offset as usize,
+        // With an unreadable entry there are none, and look-ups stay slow.
+        let posts = |key: &dyn Fn(u32) -> Option<Key>| {
+            let all: Option<Vec<_>> = (0..n).step_by(STEP as usize).map(key).collect();
+            all.map(Signposts)
+        };
+        self.by_path
+            .get_or_init(|| posts(&|i| self.key_of(i).map(|(key, _)| key)));
+        self.by_title.get_or_init(|| {
+            posts(&|i| {
+                let mut b = [0; 4];
+                let at = self.header.title_ptr_pos.checked_add(u64::from(i) * 4)?;
+                self.file.read_exact_at(&mut b, at).ok()?;
+                let ((ns, _), title) = self.key_of(u32::from_le_bytes(b))?;
+                Some((ns, title))
+            })
         });
-        Ok(())
     }
 
-    /// Where to read the archive's byte `at`: a file, and the place in it.
-    /// Everything after `at` is there too.
-    fn source(&self, at: usize) -> (&[u8], usize) {
-        match &self.tail {
-            Some(t) if at >= t.start => (&t.map, at - t.start),
-            _ => (&self.mmap, at),
+    /// Namespace and path, and title, of an entry, by reading just that: through the
+    /// memory map, the system would fetch megabytes around it.
+    fn key_of(&self, index: u32) -> Option<(Key, Box<[u8]>)> {
+        if index >= self.header.entry_count {
+            return None;
         }
+        let mut b = [0; 8];
+        let at = self.header.url_ptr_pos.checked_add(u64::from(index) * 8)?;
+        self.file.read_exact_at(&mut b, at).ok()?;
+        let at = u64::from_le_bytes(b);
+        let mut b = [0; 1024];
+        let len = self.file.read_at(&mut b, at).ok()?;
+        let e = match parse_dirent(b.get(..len)?, index, 0) {
+            Ok(e) => e,
+            // Longer than that: the usual way.
+            Err(_) => self.entry_by_url_index(index).ok()?,
+        };
+        let bytes = |s: String| s.into_bytes().into_boxed_slice();
+        Some(((e.namespace, bytes(e.path)), bytes(e.title)))
     }
 
-    /// Tell the system that these entries' content is about to be read, so that
-    /// a hard disk fetches all of it in one sweep instead of one by one.
-    pub fn prefetch<'a>(&self, entries: impl Iterator<Item = &'a Entry>) {
+    /// Tell the system that this entry's content is about to be read, all of it.
+    pub fn prefetch(&self, entry: &Entry) {
         /// More than any compressed cluster; media can be stored in huge ones.
         const MOST: usize = 4 * 1024 * 1024;
-        let mut clusters: Vec<u32> = entries
-            .filter_map(|e| match e.kind {
-                EntryKind::Content { cluster, .. } => Some(cluster),
-                EntryKind::Redirect { .. } => None,
-            })
-            .collect();
-        clusters.sort_unstable();
-        clusters.dedup();
-        for c in clusters {
-            let (Ok(start), Ok(end)) = (self.cluster_offset(c), self.next_cluster_start(c)) else {
-                continue;
-            };
-            let end = end.min(self.mmap.len());
-            if let Some(len) = end.checked_sub(start).filter(|n| *n > 0) {
-                // Only a hint: without it the pages are read when needed.
-                let _ = self
-                    .mmap
-                    .advise_range(memmap2::Advice::WillNeed, start, len.min(MOST));
-            }
+        let EntryKind::Content { cluster, .. } = entry.kind else {
+            return;
+        };
+        let (Ok(start), Ok(end)) = (
+            self.cluster_offset(cluster),
+            self.next_cluster_start(cluster),
+        ) else {
+            return;
+        };
+        if let Some(len) = end.min(self.mmap.len()).checked_sub(start) {
+            // Only a hint: without it the content is read when needed.
+            let _ = self
+                .mmap
+                .advise_range(memmap2::Advice::WillNeed, start, len.min(MOST));
         }
     }
 
@@ -313,7 +335,10 @@ impl Archive {
     pub fn titles_with_prefix(&self, ns: u8, prefix: &str, limit: usize) -> Vec<Entry> {
         let key = (ns, prefix.as_bytes());
         let n = self.header.entry_count;
-        let (mut lo, mut hi) = (0u32, n);
+        let (mut lo, mut hi) = match self.by_title.get().and_then(Option::as_ref) {
+            Some(posts) => posts.narrow(key, n),
+            None => (0, n),
+        };
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let Ok(e) = self.entry_by_title_index(mid) else {
@@ -366,7 +391,7 @@ impl Archive {
         }
         let ptr_pos = off(self.header.url_ptr_pos as usize, index as usize * 8)?;
         let off = self.read_u64(ptr_pos)? as usize;
-        self.parse_dirent(index, off)
+        parse_dirent(&self.mmap, index, off)
     }
 
     /// Read the directory entry at title-list position `n` (0-based, title order).
@@ -395,7 +420,15 @@ impl Archive {
     /// URL pointer list (which is sorted by namespace then path bytes).
     pub fn entry_by_path(&self, namespace: u8, path: &str) -> Option<Entry> {
         let key = (namespace, path.as_bytes());
-        let (mut lo, mut hi) = (0u32, self.header.entry_count);
+        let n = self.header.entry_count;
+        let (mut lo, mut hi) = match self.by_path.get().and_then(Option::as_ref) {
+            // The entry at `hi` may be the one itself.
+            Some(posts) => {
+                let (lo, hi) = posts.narrow(key, n);
+                (lo, hi.saturating_add(1).min(n))
+            }
+            None => (0, n),
+        };
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let e = self.entry_by_url_index(mid).ok()?;
@@ -462,48 +495,6 @@ impl Archive {
     }
 
     // ── internals ──────────────────────────────────────────────────────────
-
-    fn parse_dirent(&self, index: u32, at: usize) -> Result<Entry> {
-        let (b, at) = self.source(at);
-        // Every field offset is checked: `at` comes from the file.
-        let f = |n: usize| off(at, n);
-        let mime = u16le_checked(b, at)?;
-        let param_len = *b.get(f(2)?).ok_or(Error::Malformed("dirent trunc"))? as usize;
-        let namespace = *b.get(f(3)?).ok_or(Error::Malformed("dirent trunc"))?;
-        // off+4..8: revision (unused). Then the variant-specific u32, and
-        // `after` is the byte offset where the url string begins.
-        let (kind, after) =
-            if mime == MIME_REDIRECT || mime == MIME_LINKTARGET || mime == MIME_DELETED {
-                let target = u32le_checked(b, f(8)?)?;
-                (EntryKind::Redirect { target }, f(12)?)
-            } else {
-                let cluster = u32le_checked(b, f(8)?)?;
-                let blob = u32le_checked(b, f(12)?)?;
-                (
-                    EntryKind::Content {
-                        mime,
-                        cluster,
-                        blob,
-                    },
-                    f(16)?,
-                )
-            };
-        let (path, rest) = cstr(b, after)?;
-        let (title, _) = cstr(b, rest)?;
-        let title = if title.is_empty() {
-            path.clone()
-        } else {
-            title
-        };
-        let _ = param_len; // parameter data trails the title; unused by the server
-        Ok(Entry {
-            index,
-            namespace,
-            path,
-            title,
-            kind,
-        })
-    }
 
     fn cluster_offset(&self, cluster: u32) -> Result<usize> {
         if cluster >= self.header.cluster_count {
@@ -603,16 +594,56 @@ impl Archive {
     }
 
     fn read_u32(&self, at: usize) -> Result<u32> {
-        let (b, at) = self.source(at);
-        u32le_checked(b, at)
+        u32le_checked(&self.mmap, at)
     }
     fn read_u64(&self, at: usize) -> Result<u64> {
-        let (b, at) = self.source(at);
-        if !fits(b, at, 8) {
+        if !fits(&self.mmap, at, 8) {
             return Err(Error::Malformed("u64 past EOF"));
         }
-        Ok(u64le(b, at))
+        Ok(u64le(&self.mmap, at))
     }
+}
+
+/// The directory entry at `at` in `b`.
+fn parse_dirent(b: &[u8], index: u32, at: usize) -> Result<Entry> {
+    // Every field offset is checked: `at` comes from the file.
+    let f = |n: usize| off(at, n);
+    let mime = u16le_checked(b, at)?;
+    let param_len = *b.get(f(2)?).ok_or(Error::Malformed("dirent trunc"))? as usize;
+    let namespace = *b.get(f(3)?).ok_or(Error::Malformed("dirent trunc"))?;
+    // off+4..8: revision (unused). Then the variant-specific u32, and
+    // `after` is the byte offset where the url string begins.
+    let (kind, after) = if mime == MIME_REDIRECT || mime == MIME_LINKTARGET || mime == MIME_DELETED
+    {
+        let target = u32le_checked(b, f(8)?)?;
+        (EntryKind::Redirect { target }, f(12)?)
+    } else {
+        let cluster = u32le_checked(b, f(8)?)?;
+        let blob = u32le_checked(b, f(12)?)?;
+        (
+            EntryKind::Content {
+                mime,
+                cluster,
+                blob,
+            },
+            f(16)?,
+        )
+    };
+    let (path, rest) = cstr(b, after)?;
+    let (title, _) = cstr(b, rest)?;
+    let title = if title.is_empty() {
+        path.clone()
+    } else {
+        title
+    };
+    let _ = param_len; // parameter data trails the title; unused by the server
+    Ok(Entry {
+        index,
+        namespace,
+        path,
+        title,
+        kind,
+    })
 }
 
 /// Blob bounds within an already-decompressed cluster body (base 0).
@@ -765,5 +796,37 @@ impl ClusterCache {
         self.bytes += v.len();
         self.order.push_back(k);
         self.map.insert(k, v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stretch must hold the first entry not below the key, whatever the key,
+    /// also with equal keys (titles repeat).
+    #[test]
+    fn signposts_never_miss() {
+        let n = 3 * STEP + 17;
+        let name = |i: u32| format!("{:06}", i / 3 * 2).into_bytes();
+        let all: Vec<(u8, Vec<u8>)> = (0..n).map(|i| (b'C', name(i))).collect();
+        let posts = Signposts(
+            (0..n)
+                .step_by(STEP as usize)
+                .map(|i| (b'C', name(i).into_boxed_slice()))
+                .collect(),
+        );
+        for v in 0..(n / 3 * 2 + 5) {
+            for ns in *b"ACX" {
+                let key = format!("{v:06}").into_bytes();
+                let first = all.partition_point(|(s, k)| (*s, k) < (ns, &key)) as u32;
+                let (lo, hi) = posts.narrow((ns, &key), n);
+                assert!(
+                    lo <= first && first <= hi,
+                    "{v} {ns}: {first} not in {lo}..={hi}"
+                );
+                assert!(hi - lo <= STEP);
+            }
+        }
     }
 }

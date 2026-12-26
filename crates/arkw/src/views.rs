@@ -48,14 +48,14 @@ mod icon {
 
 /// Bumped whenever what is injected into a book page changes, so the salted
 /// ETag (see `routes::etag`) invalidates pages cached with an older version.
-pub const BOOK_UI_VERSION: u32 = 6;
+pub const BOOK_UI_VERSION: u32 = 7;
 
 /// Dark mode for a book's own page. Books are arbitrary HTML with their own
 /// hard-coded colours, so instead of restyling them the whole page is
 /// inverted (hue-rotated back so colours keep their hue) and media is
 /// inverted again so photos look right. "Media" includes inline-style
 /// `url(…)` backgrounds (image tiles), but not CSS gradients, which are
-/// decoration and should darken with the page. `invert(.93)` turns white into
+/// decoration and should darken with the page. `invert(.914)` turns white into
 /// exactly arkw's own dark background and dims media slightly. A filter on the
 /// root element does not break the book's own `position:fixed` elements
 /// (spec: the root is exempt from becoming their containing block).
@@ -63,7 +63,7 @@ pub const BOOK_UI_VERSION: u32 = 6;
 /// Not for a page that is dark by itself, as Wikipedia's are when the system is:
 /// inverted, those came out light grey. `BOOK_JS` marks them.
 const BOOK_DARK_CSS: &str = "\
-html:not([data-arkw-dark]){filter:invert(.93) hue-rotate(180deg)!important;background:#fff;}\
+html:not([data-arkw-dark]){filter:invert(.914) hue-rotate(180deg)!important;background:#fff;}\
 html:not([data-arkw-dark]) :is(img,video,canvas,iframe,embed,object,svg image,[style*=\"url(\"]){filter:invert(1) hue-rotate(180deg)!important;}";
 
 /// Marks a book page that is dark by itself (`data-arkw-dark` on `<html>`), so
@@ -181,7 +181,7 @@ f.addEventListener('load',shut);addEventListener('blur',shut);})();";
 /// Page background, light | dark: `--bg` in style.css. A phone paints its own
 /// toolbar in `theme-color`, so the two must match (`theme_color_matches_css`).
 const BG_LIGHT: &str = "#ffffff";
-const BG_DARK: &str = "#121212";
+const BG_DARK: &str = "#161616";
 
 /// What every arkw page has in its `<head>`. No `viewport-fit=cover`: without
 /// it the browser itself keeps the page clear of notches and rounded corners.
@@ -610,7 +610,7 @@ fn book_card(b: &Book) -> Markup {
                 span.cover.noicon { (b.title().chars().next().unwrap_or('?')) }
             }
             span.info {
-                strong { (b.title()) @if let Some(e) = edition(b) { small { (e) } } }
+                strong { (b.title()) }
                 @if let Some(d) = &b.meta.description { span.desc { (d) } }
             }
             span.facts {
@@ -620,16 +620,6 @@ fn book_card(b: &Book) -> Markup {
                 span { (human_size(b.archive.file_len())) }
             }
         }
-    }
-}
-
-/// What sets this edition apart from others of the same book, which have the
-/// same title: kiwix's `M/Flavour`, in words.
-fn edition(b: &Book) -> Option<&'static str> {
-    match b.meta.flavour.as_deref()? {
-        "nopic" => Some("without pictures"),
-        "mini" => Some("introductions only"),
-        _ => None, // `maxi`: everything
     }
 }
 

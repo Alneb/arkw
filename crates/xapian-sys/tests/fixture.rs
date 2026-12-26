@@ -55,17 +55,7 @@ fn search_hits_resolve_to_zim_entries() {
     let mset = db.search("torrent", stemming, 0, 10).unwrap();
     assert!(!mset.is_empty(), "'torrent' must match in an FMHY mirror");
     assert!(mset.estimated() >= mset.len());
-    for i in 0..mset.len() {
-        let hit = mset.hit(i).unwrap();
-        // Data is the namespaced path (`C/…`).
-        let path = hit.data.strip_prefix("C/").expect("namespaced path");
-        assert!(
-            a.entry_by_path(b'C', path).is_some(),
-            "hit {:?} exists in the ZIM",
-            hit.data
-        );
-        assert!((0..=100).contains(&hit.percent));
-    }
+    let hits: Vec<_> = (0..mset.len()).map(|i| mset.hit(i)).collect();
     // Snippet highlighting uses our control-byte markers.
     let snip = mset
         .snippet(
@@ -77,6 +67,17 @@ fn search_hits_resolve_to_zim_entries() {
         snip.contains(MATCH_START) && snip.contains(MATCH_END),
         "{snip:?}"
     );
+    drop(mset);
+    for hit in hits {
+        // Data is the namespaced path (`C/…`).
+        let data = db.data(hit.docid).unwrap();
+        let path = data.strip_prefix("C/").expect("namespaced path");
+        assert!(
+            a.entry_by_path(b'C', path).is_some(),
+            "hit {data:?} exists in the ZIM"
+        );
+        assert!((0..=100).contains(&hit.percent));
+    }
 }
 
 #[test]

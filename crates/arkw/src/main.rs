@@ -16,9 +16,9 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod catalog;
 mod fts;
-mod indexes;
 mod library;
 mod opensearch;
+mod parallel;
 mod rank;
 mod routes;
 mod search;
@@ -44,11 +44,6 @@ struct Args {
     /// Directory holding the `.zim` files (scanned non-recursively, watched live).
     #[arg(long, env = "ARKW_ZIM_DIR")]
     zim_dir: PathBuf,
-    /// Keep copies of the search indexes in this folder. For a library on hard
-    /// disks: with it on an SSD, searches read nothing slow. Needs about a sixth
-    /// of the library's size, and always leaves 20 GB free.
-    #[arg(long, env = "ARKW_INDEX_DIR")]
-    index_dir: Option<PathBuf>,
     /// Address to listen on.
     #[arg(long, env = "ARKW_LISTEN", default_value = "127.0.0.1:8080")]
     listen: SocketAddr,
@@ -74,13 +69,12 @@ async fn main() -> anyhow::Result<()> {
 
     // Initial scan before binding, so the first request already sees the books.
     let lib: library::LibraryHandle = Arc::new(ArcSwap::from_pointee(library::Library::default()));
-    watch::rescan(&args.zim_dir, args.index_dir.as_deref(), &lib, "startup").await;
+    watch::rescan(&args.zim_dir, &lib, "startup").await;
     tracing::info!(books = lib.load().len(), dir = %args.zim_dir.display(), "library ready");
     watch::spawn(
         args.zim_dir.clone(),
         lib.clone(),
         Duration::from_secs(args.rescan_secs.max(1)),
-        args.index_dir.map(indexes::Copier::new),
     );
 
     let app = routes::router(routes::AppState { lib });

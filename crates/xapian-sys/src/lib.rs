@@ -92,15 +92,16 @@ mod ffi {
         pub fn arkw_mset_size(m: *const ArkwMset) -> u32;
         pub fn arkw_mset_estimate(m: *const ArkwMset) -> u32;
         pub fn arkw_mset_percent(m: *const ArkwMset, i: u32) -> i32;
-        pub fn arkw_mset_data(
-            m: *const ArkwMset,
-            i: u32,
+        pub fn arkw_mset_docid(m: *const ArkwMset, i: u32) -> u32;
+        pub fn arkw_db_doc_data(
+            db: *const ArkwDb,
+            docid: u32,
             len: *mut usize,
             err: *mut *mut c_char,
         ) -> *mut c_char;
-        pub fn arkw_mset_value(
-            m: *const ArkwMset,
-            i: u32,
+        pub fn arkw_db_doc_value(
+            db: *const ArkwDb,
+            docid: u32,
             slot: u32,
             len: *mut usize,
             err: *mut *mut c_char,
@@ -261,6 +262,20 @@ impl Database {
             .ok_or_else(|| take_err(err))
     }
 
+    /// The data of document `docid`. For a libzim index: the entry path *with*
+    /// its namespace, e.g. `C/torrenting`.
+    pub fn data(&self, docid: u32) -> Result<String> {
+        take_string(|len, err| unsafe { ffi::arkw_db_doc_data(self.raw.as_ptr(), docid, len, err) })
+    }
+
+    /// Value slot `slot` of document `docid` (libzim: the `valuesmap` metadata
+    /// names the slots).
+    pub fn value(&self, docid: u32, slot: u32) -> Result<String> {
+        take_string(|len, err| unsafe {
+            ffi::arkw_db_doc_value(self.raw.as_ptr(), docid, slot, len, err)
+        })
+    }
+
     /// Indexed words starting with `prefix`, `bytes` long, with the number of
     /// documents each is in. Reads at most `max` terms.
     pub fn words(
@@ -329,11 +344,10 @@ pub struct MSet<'db> {
 }
 
 /// One hit's identity and rank.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct Hit {
-    /// Document data. For a libzim index: the entry path *with* its
-    /// namespace, e.g. `C/torrenting`.
-    pub data: String,
+    /// Its document: see [`Database::data`] and [`Database::value`].
+    pub docid: u32,
     /// Relevance 0–100.
     pub percent: i32,
 }
@@ -359,20 +373,12 @@ impl MSet<'_> {
     }
 
     /// Hit `i` (0-based within this page). Panics if `i >= len()`.
-    pub fn hit(&self, i: u32) -> Result<Hit> {
+    pub fn hit(&self, i: u32) -> Hit {
         assert!(i < self.len(), "hit index out of range");
-        let data =
-            take_string(|len, err| unsafe { ffi::arkw_mset_data(self.raw.as_ptr(), i, len, err) })?;
-        let percent = unsafe { ffi::arkw_mset_percent(self.raw.as_ptr(), i) };
-        Ok(Hit { data, percent })
-    }
-
-    /// Value slot `slot` of hit `i` (libzim: `valuesmap` metadata names slots).
-    pub fn value(&self, i: u32, slot: u32) -> Result<String> {
-        assert!(i < self.len(), "hit index out of range");
-        take_string(|len, err| unsafe {
-            ffi::arkw_mset_value(self.raw.as_ptr(), i, slot, len, err)
-        })
+        Hit {
+            docid: unsafe { ffi::arkw_mset_docid(self.raw.as_ptr(), i) },
+            percent: unsafe { ffi::arkw_mset_percent(self.raw.as_ptr(), i) },
+        }
     }
 
     /// A snippet of `text` (an article's plain text) around this query's

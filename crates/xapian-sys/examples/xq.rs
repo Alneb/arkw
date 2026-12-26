@@ -18,7 +18,7 @@ fn main() {
         let m = db.search(&q, stemming, 0, 5).unwrap();
         print!("{q:?} lang={lang:?}: {} (est {})", m.len(), m.estimated());
         for i in 0..m.len() {
-            print!("  {}", m.hit(i).unwrap().data);
+            print!("  {}", m.hit(i).docid);
         }
         println!();
     }

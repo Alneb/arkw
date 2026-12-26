@@ -21,7 +21,7 @@ use xapian_sys::Mode;
 use zim::Entry;
 
 use crate::library::Book;
-use crate::{rank, titles};
+use crate::{parallel, rank, titles};
 
 /// How long the books have to answer, all together.
 const ASK_TIME: Duration = Duration::from_secs(6);
@@ -95,7 +95,8 @@ struct Cand {
     title: String,
     /// Known already when it came from the title search.
     entry: Option<Entry>,
-    word_count: Option<u32>,
+    /// Its number in the full-text index, unless found by title only.
+    docid: Option<u32>,
     /// Place in the book's own full-text order; `None` = found by title only.
     place: Option<u32>,
     percent: u32,
@@ -115,9 +116,10 @@ struct Part {
 
 /// How many of each book's full-text hits are ranked against titles. Fixed for
 /// a given number of books, whatever page is asked for: otherwise results would
-/// change places between pages.
+/// change places between pages. Small for many books: each hit is a read from
+/// the disk, and the page named is found by the title search anyway.
 fn head_len(books: usize) -> u32 {
-    (400 / books.max(1) as u32).clamp(25, 100)
+    (400 / books.max(1) as u32).clamp(10, 100)
 }
 
 /// Fill in the results for `res.pattern` in `books`.
@@ -136,13 +138,15 @@ pub async fn run(mut res: SearchResults, books: Vec<Arc<Book>>) -> SearchResults
     }
     let mut query = res.pattern.clone();
     let mut mode = Mode::Syntax;
-    let mut parts = ask(&mut res, &books, &query, mode).await;
+    // The first page of several books hardly ever needs more than their heads.
+    let mut heads_only = res.start == 0 && res.multi;
+    let mut parts = ask(&mut res, &books, &query, mode, heads_only).await;
     // With books missing from the answer, "no such word" isn't known, and asking
     // the same slow books again would double the wait.
     let all_answered = res.slow.is_empty();
     if empty(&parts) && all_answered {
         if let Some(better) = correct(&books, &query).await {
-            parts = ask(&mut res, &books, &better, mode).await;
+            parts = ask(&mut res, &books, &better, mode, heads_only).await;
             if !empty(&parts) {
                 query = better;
                 res.corrected = Some(query.clone());
@@ -151,8 +155,13 @@ pub async fn run(mut res: SearchResults, books: Vec<Arc<Book>>) -> SearchResults
     }
     if empty(&parts) && all_answered && plain_words(&query) {
         mode = Mode::AnyWord;
-        parts = ask(&mut res, &books, &query, mode).await;
+        parts = ask(&mut res, &books, &query, mode, heads_only).await;
         res.any_word = !empty(&parts);
+    }
+    let found: usize = parts.iter().map(|p| p.cands.len()).sum();
+    if heads_only && found <= res.page_len as usize && parts.iter().any(|p| p.more) {
+        heads_only = false;
+        parts = ask(&mut res, &books, &query, mode, heads_only).await;
     }
 
     res.total = parts.iter().map(|p| p.total).sum();
@@ -215,10 +224,21 @@ fn without_excluded(q: &str) -> (String, Vec<String>) {
 }
 
 /// Ask every book, at most [`BOOKS_AT_ONCE`] at a time, until [`ASK_TIME`].
-async fn ask(res: &mut SearchResults, books: &[Arc<Book>], query: &str, mode: Mode) -> Vec<Part> {
+/// `heads_only`: only as much from each as is ranked by title.
+async fn ask(
+    res: &mut SearchResults,
+    books: &[Arc<Book>],
+    query: &str,
+    mode: Mode,
+    heads_only: bool,
+) -> Vec<Part> {
     let head = head_len(books.len());
-    // One more than the page needs says whether there is a next one.
-    let want = head.max(res.start + res.page_len + 1);
+    let want = if heads_only {
+        head
+    } else {
+        // One more than the page needs says whether there is a next one.
+        head.max(res.start + res.page_len + 1)
+    };
     let query: Arc<str> = query.into();
     let (parts, failed) = each_book(books, ASK_TIME, move |b| {
         ask_book(b, &query, mode, head, want)
@@ -318,7 +338,7 @@ fn ask_book(book: &Arc<Book>, query: &str, mode: Mode, head: u32, want: u32) -> 
                     path: h.path,
                     title: h.title,
                     entry: None,
-                    word_count: h.word_count,
+                    docid: Some(h.docid),
                     place: Some(i as u32),
                     percent: h.percent,
                 });
@@ -332,7 +352,7 @@ fn ask_book(book: &Arc<Book>, query: &str, mode: Mode, head: u32, want: u32) -> 
         return part;
     }
     let limit = if fts.is_some() {
-        TITLES_INDEXED
+        TITLES_INDEXED.min(head as usize / 2)
     } else {
         TITLES_ONLY
     };
@@ -363,7 +383,7 @@ fn ask_book(book: &Arc<Book>, query: &str, mode: Mode, head: u32, want: u32) -> 
             path: t.entry.path.clone(),
             title: t.matched,
             entry: Some(t.entry),
-            word_count: None,
+            docid: None,
             place: None,
             percent: TITLE_PERCENT,
             closeness: t.closeness,
@@ -397,20 +417,22 @@ fn rank_parts(parts: Vec<Part>, head: u32) -> Vec<(Arc<Book>, Cand)> {
 async fn show(page: Vec<(Arc<Book>, Cand)>, query: &str) -> Vec<Hit> {
     let mut hits: Vec<Hit> = Vec::with_capacity(page.len());
     let mut books: Vec<Arc<Book>> = Vec::new();
-    let mut wanted: HashMap<String, Vec<(usize, String, Option<Entry>)>> = HashMap::new();
+    let mut wanted: HashMap<String, Vec<Wanted>> = HashMap::new();
     for (i, (book, c)) in page.into_iter().enumerate() {
         if !wanted.contains_key(&book.name) {
             books.push(book.clone());
         }
-        wanted
-            .entry(book.name.clone())
-            .or_default()
-            .push((i, c.path.clone(), c.entry));
+        wanted.entry(book.name.clone()).or_default().push(Wanted {
+            place: i,
+            path: c.path.clone(),
+            entry: c.entry,
+            docid: c.docid,
+        });
         hits.push(Hit {
             book,
             path: c.path,
             title: c.title,
-            word_count: c.word_count,
+            word_count: None,
             snippet: None,
         });
     }
@@ -432,33 +454,52 @@ async fn show(page: Vec<(Arc<Book>, Cand)>, query: &str) -> Vec<Hit> {
         if let Some(title) = s.title.take() {
             hit.title = title;
         }
+        hit.word_count = s.word_count;
         hit.snippet = s.snippet.take();
     }
     hits
+}
+
+/// A result of the page, for [`show_book`].
+struct Wanted {
+    place: usize,
+    path: String,
+    entry: Option<Entry>,
+    docid: Option<u32>,
 }
 
 /// What [`show_book`] found out about a result.
 #[derive(Default)]
 struct Shown {
     title: Option<String>,
+    word_count: Option<u32>,
     snippet: Option<String>,
 }
 
 fn show_book(
     book: &Book,
     query: &str,
-    wanted: &[(usize, String, Option<Entry>)],
+    wanted: &[Wanted],
     until: Instant,
     shown: &Mutex<Vec<Shown>>,
 ) {
     let a = &book.archive;
     let shown = || shown.lock().unwrap_or_else(|p| p.into_inner());
     // All titles first: they are quick, and matter more.
-    let mut found: Vec<(usize, Entry)> = Vec::with_capacity(wanted.len());
-    for (i, path, known) in wanted {
-        if let Some(e) = known.clone().or_else(|| titles::entry_at(a, path)) {
-            shown()[*i].title = Some(e.title.clone());
-            found.push((*i, e));
+    let found = parallel::each(wanted.len(), |n| {
+        let w = &wanted[n];
+        let e = w.entry.clone().or_else(|| titles::entry_at(a, &w.path))?;
+        shown()[w.place].title = Some(e.title.clone());
+        Some((w.place, e))
+    });
+    let found: Vec<(usize, Entry)> = found.into_iter().flatten().collect();
+    if let Some(fts) = book.fts() {
+        let (places, ids): (Vec<usize>, Vec<u32>) = wanted
+            .iter()
+            .filter_map(|w| Some((w.place, w.docid?)))
+            .unzip();
+        for (place, n) in places.into_iter().zip(fts.word_counts(&ids)) {
+            shown()[place].word_count = n;
         }
     }
     let entries: Vec<&Entry> = found.iter().map(|(_, e)| e).collect();
@@ -468,7 +509,6 @@ fn show_book(
         }),
         // No index to mark words with: how the page begins.
         None => {
-            a.prefetch(entries.iter().copied());
             for (i, e) in &found {
                 if Instant::now() >= until {
                     break;
@@ -629,7 +669,7 @@ mod tests {
     #[tokio::test]
     async fn one_bad_book_does_not_spoil_the_rest() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
-        let lib = crate::library::scan(&dir, None, &Default::default());
+        let lib = crate::library::scan(&dir, &Default::default());
         let Some(book) = lib.get("climate") else {
             eprintln!("skipping: climate.zim absent");
             return;
@@ -662,6 +702,6 @@ mod tests {
 
     #[test]
     fn head_is_bounded() {
-        assert_eq!((head_len(0), head_len(1), head_len(50)), (100, 100, 25));
+        assert_eq!((head_len(0), head_len(1), head_len(50)), (100, 100, 10));
     }
 }
